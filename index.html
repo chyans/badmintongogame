@@ -1,0 +1,1461 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Badminton GO — 3D Pro Badminton</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='11' fill='%23080d16'/%3E%3Cpath d='M5 23L21 17L23 20.5L8.5 27Z' fill='%23ffffff'/%3E%3Cpath d='M9 30L23 22L25 25L12 34Z' fill='%23ccfbee'/%3E%3Cpath d='M14 37L25 26L27 29L18 40.5Z' fill='%2370efd0'/%3E%3Cpath d='M24.2 16.5C27.8 14 32.5 15 34.6 18.2C36.8 21.4 35.6 26 32 28.4L24.2 16.5Z' fill='%2300e5a8'/%3E%3Cpath d='M33 8L44.5 14.2L37.8 26.8L34.2 24.3L39.5 15.8L30.6 11.2Z' fill='%2338f9d7'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,700;1,800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <div id="canvas-root"></div>
+
+      <!-- AAA Broadcast In-Game HUD -->
+      <div id="hud" class="hud hidden">
+        <div class="hud-top">
+          <!-- TOP-LEFT: Official BWF-Style Broadcast Scoreboard -->
+          <div class="scorebug" id="scorebug">
+            <div class="sb-top">
+              <span class="sb-tour" id="hud-tour-name">GO WORLD TOUR</span>
+              <span class="sb-vdiv" aria-hidden="true"></span>
+              <span class="sb-meta-cat">
+                <span class="sb-format" id="hud-format">Men's Singles</span>
+                <span class="sb-dot" aria-hidden="true">&middot;</span>
+                <span class="sb-game" id="hud-game">Game 1</span>
+              </span>
+              <span class="sb-status-badge tone-serve" id="hud-match-badge">
+                <span id="hud-match-badge-text">SERVE</span>
+              </span>
+            </div>
+
+            <div class="sb-rows">
+              <div class="sb-row team-a" id="hud-row-a">
+                <span class="sb-bar team-a"></span>
+                <span class="sb-flag" id="hud-flag-a" aria-hidden="true"></span>
+                <span class="sb-name" id="hud-name-a">PLAYER 1</span>
+                <span class="sb-serve-arrow" id="hud-serve-a" title="Serving" aria-label="Serving">
+                  <svg viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
+                    <path d="M9 1L1 6L9 11V1Z" />
+                  </svg>
+                </span>
+                <span class="sb-prev-score hidden" id="hud-prev-g1-a"></span>
+                <span class="sb-prev-score hidden" id="hud-prev-g2-a"></span>
+                <span class="sb-games-box" title="Games Won">
+                  <span class="sb-games" id="hud-games-a">0</span>
+                </span>
+                <span class="sb-pts" id="hud-pts-a">0</span>
+              </div>
+              <div class="sb-row team-b" id="hud-row-b">
+                <span class="sb-bar team-b"></span>
+                <span class="sb-flag" id="hud-flag-b" aria-hidden="true"></span>
+                <span class="sb-name" id="hud-name-b">V. AXELSEN AI</span>
+                <span class="sb-serve-arrow" id="hud-serve-b" title="Serving" aria-label="Serving">
+                  <svg viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
+                    <path d="M9 1L1 6L9 11V1Z" />
+                  </svg>
+                </span>
+                <span class="sb-prev-score hidden" id="hud-prev-g1-b"></span>
+                <span class="sb-prev-score hidden" id="hud-prev-g2-b"></span>
+                <span class="sb-games-box" title="Games Won">
+                  <span class="sb-games" id="hud-games-b">0</span>
+                </span>
+                <span class="sb-pts" id="hud-pts-b">0</span>
+              </div>
+            </div>
+
+            <div class="sb-opp-stamina" id="hud-opp-stamina-wrap" title="Opponent Stamina">
+              <span class="opp-st-lbl">OPP. STAMINA</span>
+              <div class="opp-st-track">
+                <div id="hud-opp-stamina-fill" class="opp-st-fill ok" style="width: 100%"></div>
+              </div>
+              <span id="hud-opp-stamina-pct" class="opp-st-pct">100%</span>
+            </div>
+
+            <div class="sb-foot">
+              <span class="sb-service-wrap">
+                <svg class="sb-court-ico" viewBox="0 0 22 14" fill="none" aria-hidden="true">
+                  <rect x="1" y="1" width="20" height="12" rx="1" stroke="currentColor" stroke-width="1.2" />
+                  <line x1="11" y1="1" x2="11" y2="13" stroke="currentColor" stroke-width="1.2" />
+                  <line x1="7.5" y1="1" x2="7.5" y2="13" stroke="currentColor" stroke-width="0.9" opacity="0.7" />
+                  <line x1="14.5" y1="1" x2="14.5" y2="13" stroke="currentColor" stroke-width="0.9" opacity="0.7" />
+                  <line x1="1" y1="7" x2="7.5" y2="7" stroke="currentColor" stroke-width="0.9" opacity="0.7" />
+                  <line x1="14.5" y1="7" x2="21" y2="7" stroke="currentColor" stroke-width="0.9" opacity="0.7" />
+                </svg>
+                <span id="hud-service-info">Even • Right Service Court</span>
+              </span>
+              <div class="sb-foot-right">
+                <span class="sb-fdiv" aria-hidden="true"></span>
+                <span id="hud-sponsor-tag" class="sb-sponsor">KRONOS</span>
+                <span class="sb-fdiv" aria-hidden="true"></span>
+                <span id="hud-rally-count" class="sb-rally"><em class="sb-rally-lbl">RALLY</em> <span id="hud-rally-num">0</span></span>
+                <span class="sb-fdiv" aria-hidden="true"></span>
+                <span class="sb-clock-wrap">
+                  <svg class="sb-clock-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="8" cy="9" r="5" stroke="currentColor" stroke-width="1.35" />
+                    <path d="M8 6.4V9L9.8 10.2M6.2 2H9.8M8 2V3.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                  </svg>
+                  <span class="sb-clock" id="hud-match-clock">00:00</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- TOP-CENTER: Contextual Gameplay Instruction Panel, Shot Toasts & Replay Pill -->
+          <div class="callout-wrap">
+            <div id="hud-context-banner" class="context-banner">
+              <div class="ctx-head">
+                <span class="ctx-dot"></span>
+                <span id="hud-ctx-title" class="ctx-title">SERVE PREPARATION</span>
+              </div>
+              <div id="hud-ctx-body" class="ctx-body">
+                <span><kbd>LMB</kbd> Short Serve</span>
+                <span class="ctx-sep">•</span>
+                <span><kbd>RMB</kbd> Long Serve</span>
+              </div>
+            </div>
+            <div id="hud-callout" class="callout hidden"></div>
+            <button id="btn-watch-replay" class="replay-pill hidden">
+              <span class="rp-dot"></span>
+              <span id="replay-pill-text">INSTANT REPLAY</span>
+              <kbd>P</kbd>
+            </button>
+          </div>
+        </div>
+
+        <!-- CENTER NON-BLOCKING BROADCAST EVENT STINGER (Game Point, Match Point, Point Won/Lost) -->
+        <div id="hud-major-banner" class="major-banner hidden" aria-live="polite">
+          <div class="major-kicker" id="hud-major-kicker">BWF WORLD TOUR</div>
+          <div class="major-title" id="hud-major-title">POINT WON</div>
+          <div class="major-sub" id="hud-major-sub"></div>
+        </div>
+
+        <!-- CHARACTER-ANCHORED VERTICAL SHOT POWER METER (Appears Only While Charging / Brief Release Feedback) -->
+        <div id="power-meter-hud" class="power-meter-hud hidden" aria-live="polite">
+          <div class="pm-bar-col">
+            <div class="pm-track">
+              <div class="pm-zone-bg over"></div>
+              <div class="pm-zone-bg optimal">
+                <div class="pm-sweet-band"></div>
+              </div>
+              <div class="pm-zone-bg low"></div>
+              <div id="pm-fill" class="pm-fill zone-low" style="height: 0%"></div>
+              <div id="pm-fatigue-cap" class="pm-fatigue-cap hidden" style="top: 0%; height: 0%"></div>
+              <div id="pm-needle" class="pm-needle" style="bottom: 0%"></div>
+            </div>
+          </div>
+          <div class="pm-side-info">
+            <div class="pm-side-top">
+              <span id="pm-shot-label" class="pm-shot-badge">SMASH</span>
+              <span id="pm-pct-readout" class="pm-pct-readout">0%</span>
+            </div>
+            <span id="pm-zone-tag" class="pm-zone-tag zone-low">LOW</span>
+            <div class="pm-zone-ticks">
+              <span class="over">OVR</span>
+              <span class="opt">OPT</span>
+              <span>LOW</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-bottom">
+          <!-- BOTTOM-LEFT: Contextual Serve Options + Stamina & Live Telemetry HUD -->
+          <div class="hud-bottom-left">
+            <div id="serve-keybinds-card" class="serve-keybinds hidden">
+              <div class="sk-head">
+                <svg class="sk-shuttle-ico" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                  <path d="M12.2 2.4L15.6 5.8L7.6 13.8L4.2 10.4L12.2 2.4Z" fill="currentColor" opacity="0.22" />
+                  <path d="M11.6 2.2L6.6 10.6M13.8 4.2L7.4 11.4M15.8 6.4L8.4 12.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                  <path d="M4.2 10.4L7.6 13.8C6.3 15.1 4.4 15.1 3.3 14C2.2 12.9 2.2 11 3.5 9.7L4.2 10.4Z" fill="currentColor" />
+                </svg>
+                <span>SERVE OPTIONS</span>
+              </div>
+              <div class="sk-rows">
+                <div class="sk-row"><kbd>LMB</kbd><strong>Short Serve</strong></div>
+                <div class="sk-row"><kbd>RMB</kbd><strong>Long Serve</strong></div>
+              </div>
+            </div>
+
+            <div class="telemetry-bug" id="telemetry-bug">
+              <div class="tel-header">
+                <div class="tel-title-group">
+                  <span class="tel-label">STAMINA</span>
+                  <span class="tel-vdiv" aria-hidden="true"></span>
+                  <span id="hud-stamina-pct" class="tel-pct">100%</span>
+                </div>
+                <span id="hud-status-pill" class="tel-state">FRESH</span>
+              </div>
+              <div class="stamina-track">
+                <div id="hud-stamina-fill" class="stamina-fill"></div>
+              </div>
+              <div class="tel-metrics">
+                <div class="tel-metric">
+                  <span class="tm-label">SPEED</span>
+                  <strong id="hud-move-speed">0.0 m/s</strong>
+                </div>
+                <span class="tm-div" aria-hidden="true"></span>
+                <div class="tel-metric">
+                  <span class="tm-label">SHUTTLE</span>
+                  <strong id="hud-speed-radar">0 km/h</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- BOTTOM-RIGHT: Organized Keycap Control Guide -->
+          <div class="controls-card" id="controls-card">
+            <div class="controls-bar" id="controls-bar">
+              <span class="ctrl-chip"><kbd>LMB</kbd><em>Backhand</em></span>
+              <span class="ctrl-chip"><kbd>RMB</kbd><em>Forehand</em></span>
+              <span class="ctrl-chip"><kbd>LMB+RMB</kbd><em>Smash</em></span>
+              <span class="ctrl-chip"><kbd>WASD</kbd><em>Move</em></span>
+              <span class="ctrl-chip"><kbd>CTRL</kbd><em>Lunge</em></span>
+              <span class="ctrl-chip"><kbd>Z</kbd><em>Dive</em></span>
+              <span class="ctrl-chip"><kbd>SPACE</kbd><em>Jump</em></span>
+              <button id="btn-toggle-controls" class="ctrl-more-btn"><kbd>B</kbd> Skills</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dedicated Badminton Skills & Shot Techniques Modal -->
+      <div id="skills-modal" class="skills-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="skills-modal-title">
+        <div class="skills-shell">
+          <header class="skills-head">
+            <div class="skills-head-left">
+              <div class="skills-brand-bar" aria-hidden="true"></div>
+              <div>
+                <span class="skills-eyebrow">PRO TECHNIQUE &amp; KEYBINDS</span>
+                <h2 id="skills-modal-title">BADMINTON SKILLS</h2>
+              </div>
+            </div>
+            <div class="skills-head-right">
+              <span class="skills-hint-pill">Hold any shot to charge power</span>
+              <button id="btn-close-skills" class="skills-close-btn">
+                <span>Close</span>
+                <kbd>B / ESC</kbd>
+              </button>
+            </div>
+          </header>
+
+          <div class="skills-columns">
+            <!-- LEFT COLUMN: Serve + Forehand, Backhand & Touch (6 balanced rows) -->
+            <div class="skills-col">
+              <section class="skill-group">
+                <div class="sg-head">
+                  <div class="sg-title">
+                    <svg class="sg-ico" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                      <path d="M12.2 2.4L15.6 5.8L7.6 13.8L4.2 10.4L12.2 2.4Z" fill="currentColor" opacity="0.2" />
+                      <path d="M11.6 2.2L6.6 10.6M13.8 4.2L7.4 11.4M15.8 6.4L8.4 12.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                      <path d="M4.2 10.4L7.6 13.8C6.3 15.1 4.4 15.1 3.3 14C2.2 12.9 2.2 11 3.5 9.7L4.2 10.4Z" fill="currentColor" />
+                    </svg>
+                    <h3>Serve Techniques</h3>
+                  </div>
+                  <span class="sg-meta">PRE-SERVE</span>
+                </div>
+                <div class="sg-list">
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Short Serve</strong>
+                        <span class="sk-tag">LOW</span>
+                      </div>
+                      <span>Skims the net tape into the front service box.</span>
+                    </div>
+                    <div class="skill-keys"><kbd class="k-primary">LMB</kbd><span class="key-sep">/</span><kbd>J</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Long Serve (Flick)</strong>
+                        <span class="sk-tag">DEEP</span>
+                      </div>
+                      <span>High flick driving the receiver to the back service line.</span>
+                    </div>
+                    <div class="skill-keys"><kbd class="k-primary">RMB</kbd><span class="key-sep">/</span><kbd>K</kbd></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="skill-group">
+                <div class="sg-head">
+                  <div class="sg-title">
+                    <svg class="sg-ico" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                      <ellipse cx="11.5" cy="6.5" rx="4.2" ry="5.2" transform="rotate(38 11.5 6.5)" stroke="currentColor" stroke-width="1.4" />
+                      <path d="M8.1 10.2L3 15.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                    </svg>
+                    <h3>Forehand, Backhand &amp; Touch</h3>
+                  </div>
+                  <span class="sg-meta">CONTROL</span>
+                </div>
+                <div class="sg-list">
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Backhand</strong>
+                        <span class="sk-tag">LEFT SIDE</span>
+                      </div>
+                      <span>Full back-to-net pivot; strikes shuttles on your left side.</span>
+                    </div>
+                    <div class="skill-keys"><kbd class="k-primary">LMB</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Forehand</strong>
+                        <span class="sk-tag">RIGHT SIDE</span>
+                      </div>
+                      <span>Tap for low controlled return; hold to charge deep clear.</span>
+                    </div>
+                    <div class="skill-keys"><kbd class="k-primary">RMB</kbd><span class="key-sep">/</span><kbd>J</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Deceptive Drop Shot</strong>
+                        <span class="sk-tag">SOFT SLICE</span>
+                      </div>
+                      <span>Matches smash prep before slicing soft; camera pitch tunes height.</span>
+                    </div>
+                    <div class="skill-keys"><kbd>Q</kbd><span class="key-sep">/</span><kbd>1</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Net Hairpin</strong>
+                        <span class="sk-tag">TUMBLE</span>
+                      </div>
+                      <span>Delicate tight tumble dropping right over the net tape.</span>
+                    </div>
+                    <div class="skill-keys"><kbd>E</kbd><span class="key-sep">/</span><kbd>2</kbd></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <!-- RIGHT COLUMN: Attacking Shots + Pro Footwork & Camera (7 balanced rows) -->
+            <div class="skills-col">
+              <section class="skill-group">
+                <div class="sg-head">
+                  <div class="sg-title">
+                    <svg class="sg-ico" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                      <path d="M10.4 2L4.2 10H9L7.6 16L13.8 8H9L10.4 2Z" fill="currentColor" />
+                    </svg>
+                    <h3>Attacking Shots</h3>
+                  </div>
+                  <span class="sg-meta">OFFENSE</span>
+                </div>
+                <div class="sg-list">
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Overhead Smash</strong>
+                        <span class="sk-tag tag-accent">POWER</span>
+                      </div>
+                      <span>Press both mouse buttons together — hold to charge power.</span>
+                    </div>
+                    <div class="skill-keys"><kbd class="k-primary">LMB+RMB</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Jump Smash</strong>
+                        <span class="sk-tag tag-accent">PEAK ANGLE</span>
+                      </div>
+                      <span>Leap and smash mid-air for steepest angle and top velocity.</span>
+                    </div>
+                    <div class="skill-keys"><kbd>SPACE</kbd><span class="key-sep">+</span><kbd class="k-primary">LMB+RMB</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Flat Drive</strong>
+                        <span class="sk-tag">FAST</span>
+                      </div>
+                      <span>Compact mid-court horizontal shot or defensive smash block.</span>
+                    </div>
+                    <div class="skill-keys"><kbd>F</kbd><span class="key-sep">/</span><kbd>3</kbd></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="skill-group">
+                <div class="sg-head">
+                  <div class="sg-title">
+                    <svg class="sg-ico" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                      <path d="M3 13.5H15M5 10.5L8.2 5.5L11.4 8.8L14.5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <h3>Footwork &amp; Camera</h3>
+                  </div>
+                  <span class="sg-meta">MOVEMENT</span>
+                </div>
+                <div class="sg-list">
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Dive Save</strong>
+                        <span class="sk-tag">AUTO-NET</span>
+                      </div>
+                      <span>Full-body court dive for far balls (triggers brief recovery fatigue).</span>
+                    </div>
+                    <div class="skill-keys"><kbd>Z</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Split-Step Burst</strong>
+                        <span class="sk-tag">REACT</span>
+                      </div>
+                      <span>Timed athletic hop for explosive first-step acceleration.</span>
+                    </div>
+                    <div class="skill-keys"><kbd>X</kbd><span class="key-sep">/</span><kbd>TAB</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Reach Lunge (Manual Hit)</strong>
+                        <span class="sk-tag">DEFENSE</span>
+                      </div>
+                      <span>Drop your right knee to extend reach anywhere on court (front, mid, or back). Pair with Lob (<kbd>K</kbd>) or Drive (<kbd>F</kbd> / <kbd>LMB</kbd> / <kbd>RMB</kbd>) &mdash; does not auto-hit.</span>
+                    </div>
+                    <div class="skill-keys"><kbd>CTRL</kbd></div>
+                  </div>
+                  <div class="skill-item">
+                    <div class="skill-info">
+                      <div class="skill-title-row">
+                        <strong>Camera, Re-Center &amp; Replay</strong>
+                      </div>
+                      <span>Cycle broadcast angle (C), re-center view (G), instant replay (P).</span>
+                    </div>
+                    <div class="skill-keys"><kbd>C</kbd><span class="key-sep">/</span><kbd>G</kbd><span class="key-sep">/</span><kbd>P</kbd></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <footer class="skills-foot">
+            <span><i class="sf-dot"></i>Release in the green Optimal zone for clean timing</span>
+            <span class="sf-sep">|</span>
+            <span>Low stamina slows charge speed &amp; caps max smash power</span>
+            <span class="sf-sep">|</span>
+            <span>Scroll wheel adjusts camera zoom</span>
+          </footer>
+        </div>
+      </div>
+
+      <!-- Broadcast Instant Replay Overlay -->
+      <div id="replay-overlay" class="replay-overlay hidden">
+        <div class="replay-top-bug">
+          <span class="rp-live-dot"></span>
+          <span class="rp-tag">INSTANT REPLAY</span>
+          <span class="rp-sep">•</span>
+          <span id="replay-label">HIGHLIGHT</span>
+        </div>
+        <div class="replay-dock">
+          <div class="replay-progress-track">
+            <div id="replay-progress-fill" class="replay-progress-fill"></div>
+          </div>
+          <div class="replay-controls">
+            <button id="btn-replay-play" class="hud-btn">Pause</button>
+            <button id="btn-replay-speed" class="hud-btn">0.4x Slow-Mo</button>
+            <button id="btn-replay-angle" class="hud-btn">Cam: Side TV</button>
+            <button id="btn-replay-exit" class="hud-btn hud-btn-primary">Return to Live (Esc)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pre-Match Broadcast Introduction Card (Compact Horizontal NBA 2K Matchup Overlay) -->
+      <div id="prematch-overlay" class="prematch-overlay hidden">
+        <div class="prematch-card">
+          <div class="pm-top">
+            <div class="pm-brand-mini" aria-hidden="true">
+              <svg viewBox="0 0 48 44" fill="none">
+                <path d="M4 21L21 15.2L22.8 18.8L7.5 25Z" fill="#ffffff" />
+                <path d="M8 28.2L23 20.4L24.8 23.6L11.2 32.2Z" fill="#c8fff1" />
+                <path d="M13.5 35.5L24.8 24.4L27.2 27.6L17.4 39.2Z" fill="#70efd0" />
+                <path d="M24.2 14.8C27.8 12.2 32.6 13.1 34.8 16.4C37 19.6 35.8 24.3 32.1 26.8L24.2 14.8Z" fill="#00e5a8" />
+                <path d="M33.2 6.5L45.4 12.8L38.4 25.8L34.8 23.2L40.2 14.5L30.8 9.8Z" fill="#38f9d7" />
+              </svg>
+              <span><em>BADMINTON</em><em class="pm-go-chip">GO</em></span>
+            </div>
+            <span class="pm-div"></span>
+            <span class="pm-tour" id="intro-tour-name">GO WORLD TOUR</span>
+            <span class="pm-div"></span>
+            <span class="pm-fmt" id="intro-format">1V1 SINGLES</span>
+            <span class="pm-div"></span>
+            <span class="pm-venue-wrap">
+              <span id="intro-venue">KUALA LUMPUR ARENA</span>
+            </span>
+            <span class="pm-tier" id="intro-tier">NATIONAL TIER</span>
+          </div>
+
+          <div class="pm-matchup">
+            <div class="pm-side side-a">
+              <div class="pm-bio-row">
+                <span class="pm-flag" id="intro-flag-a"></span>
+                <span class="pm-rank" id="intro-rank-a">WR #4 • SEED [2]</span>
+              </div>
+              <div class="pm-name-wrap left">
+                <span class="pm-slash blue"></span>
+                <div class="pm-name-stack">
+                  <strong id="intro-player-a">PLAYER 1</strong>
+                  <span class="pm-style" id="intro-style-a">All-Court Attacker</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pm-vs"><span>VS</span></div>
+
+            <div class="pm-side side-b">
+              <div class="pm-bio-row right">
+                <span class="pm-rank" id="intro-rank-b">WR #1 • SEED [1]</span>
+                <span class="pm-flag" id="intro-flag-b"></span>
+              </div>
+              <div class="pm-name-wrap right">
+                <div class="pm-name-stack right">
+                  <strong id="intro-player-b">V. AXELSEN AI</strong>
+                  <span class="pm-style" id="intro-style-b">Towering Power Smash</span>
+                </div>
+                <span class="pm-slash red"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="pm-footer">
+            <span class="pm-rules" id="intro-presented">PRESENTED BY KRONOS • BWF 21-POINT BEST OF 3</span>
+            <button id="btn-skip-intro" class="pm-skip">
+              <span class="pm-skip-inner">
+                <span>Play Match</span>
+                <kbd class="pm-key">Space</kbd>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- NBA 2K / EA FC-Style Full AAA Pause & Match Statistics Overlay -->
+      <div id="pause-modal" class="pause-overlay hidden">
+        <div class="pause-ambient-glow" aria-hidden="true"></div>
+        <div class="pause-shell">
+          <aside class="pause-rail">
+            <div class="pause-top-logo">
+              <svg class="pause-logo-mark" viewBox="0 0 48 44" fill="none" aria-hidden="true">
+                <path d="M4 21L21 15.2L22.8 18.8L7.5 25Z" fill="#ffffff" />
+                <path d="M8 28.2L23 20.4L24.8 23.6L11.2 32.2Z" fill="#c8fff1" />
+                <path d="M13.5 35.5L24.8 24.4L27.2 27.6L17.4 39.2Z" fill="#70efd0" />
+                <path d="M24.2 14.8C27.8 12.2 32.6 13.1 34.8 16.4C37 19.6 35.8 24.3 32.1 26.8L24.2 14.8Z" fill="#00e5a8" />
+                <path d="M33.2 6.5L45.4 12.8L38.4 25.8L34.8 23.2L40.2 14.5L30.8 9.8Z" fill="#38f9d7" />
+              </svg>
+              <div class="pause-logo-text">
+                <div class="pause-logo-line">
+                  <strong>BADMINTON</strong>
+                  <em class="pause-go-pill">GO</em>
+                </div>
+                <span>WORLD CIRCUIT 3D</span>
+              </div>
+            </div>
+
+            <div class="pause-brand">
+              <span class="pause-kicker" id="pause-mode-tag">EXHIBITION MATCH</span>
+              <h2>MATCH PAUSED <em class="slash-accent">//</em></h2>
+            </div>
+
+            <nav class="pause-nav-list">
+              <button id="btn-resume" class="pause-item primary">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <path d="M5 3.5L14.5 9L5 14.5V3.5Z" fill="currentColor" />
+                  </svg>
+                  <span>Resume Match</span>
+                </span>
+                <kbd>ESC</kbd>
+              </button>
+
+              <button class="pause-item active" data-pane="stats">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <rect x="2.5" y="9.5" width="3" height="6" rx="0.6" fill="currentColor" />
+                    <rect x="7.5" y="6" width="3" height="9.5" rx="0.6" fill="currentColor" />
+                    <rect x="12.5" y="2.5" width="3" height="13" rx="0.6" fill="currentColor" />
+                  </svg>
+                  <span>Match Statistics</span>
+                </span>
+              </button>
+
+              <button class="pause-item" data-pane="match">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <circle cx="9" cy="9" r="2.6" stroke="currentColor" stroke-width="1.6" />
+                    <path d="M9 2.2V4M9 14V15.8M2.2 9H4M14 9H15.8M4.2 4.2L5.5 5.5M12.5 12.5L13.8 13.8M13.8 4.2L12.5 5.5M5.5 12.5L4.2 13.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                  </svg>
+                  <span>Match Settings</span>
+                </span>
+              </button>
+
+              <button class="pause-item" data-pane="controls">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <rect x="2.2" y="5.2" width="13.6" height="8" rx="3.4" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M6.2 7.5V10.9M4.5 9.2H7.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    <circle cx="11.6" cy="8.4" r="0.9" fill="currentColor" />
+                    <circle cx="13.3" cy="10" r="0.9" fill="currentColor" />
+                  </svg>
+                  <span>Controls</span>
+                </span>
+              </button>
+
+              <button class="pause-item" data-pane="camera">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <rect x="2.2" y="4.8" width="13.6" height="9" rx="1.6" stroke="currentColor" stroke-width="1.5" />
+                    <circle cx="9" cy="9.3" r="2.4" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M6.4 4.8L7.4 3.2H10.6L11.6 4.8" stroke="currentColor" stroke-width="1.4" />
+                  </svg>
+                  <span>Camera Settings</span>
+                </span>
+              </button>
+
+              <button class="pause-item" data-pane="audio">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <path d="M3 6.8H6L10 3.5V14.5L6 11.2H3V6.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                    <path d="M12.6 6.4C13.6 7.4 13.6 10.6 12.6 11.6M14.7 4.4C16.5 6.4 16.5 11.6 14.7 13.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span>Audio Settings</span>
+                </span>
+              </button>
+
+              <button class="pause-item" data-pane="graphics">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <rect x="2.2" y="3.2" width="13.6" height="9.2" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M6.2 15.2H11.8M9 12.4V15.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span>Graphics Settings</span>
+                </span>
+              </button>
+            </nav>
+
+            <div class="pause-danger-group">
+              <button id="btn-pause-replay" class="pause-item subtle">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <circle cx="9" cy="9" r="6.5" stroke="currentColor" stroke-width="1.4" />
+                    <path d="M7.5 6.4L12.2 9L7.5 11.6V6.4Z" fill="currentColor" />
+                  </svg>
+                  <span>Watch Instant Replay</span>
+                </span>
+                <span class="pi-key">(P)</span>
+              </button>
+              <button id="btn-pause-restart" class="pause-item subtle">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <path d="M14.5 9A5.5 5.5 0 1 1 12.8 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                    <path d="M13 2.5V5.5H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Restart Match</span>
+                </span>
+              </button>
+              <button id="btn-pause-menu" class="pause-item danger">
+                <span class="pi-left">
+                  <svg class="pi-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <path d="M7.5 3.2H4.2C3.5 3.2 3 3.7 3 4.4V13.6C3 14.3 3.5 14.8 4.2 14.8H7.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    <path d="M7.5 9H15M12.2 6.2L15 9L12.2 11.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Quit to Main Menu</span>
+                </span>
+              </button>
+            </div>
+          </aside>
+
+          <section class="pause-content">
+            <svg class="pause-shuttle-watermark" viewBox="0 0 160 120" fill="none" aria-hidden="true">
+              <path d="M142 6L76 62L96 86L158 26L142 6Z" stroke="currentColor" stroke-width="2" opacity="0.22" />
+              <path d="M126 10L68 62M152 38L96 86M110 24L138 54M92 40L118 70" stroke="currentColor" stroke-width="1.6" opacity="0.18" />
+              <ellipse cx="78" cy="76" rx="18" ry="15" transform="rotate(-40 78 76)" fill="currentColor" opacity="0.22" />
+            </svg>
+
+            <!-- PANE 0: LIVE MATCH STATISTICS COMPARISON -->
+            <div class="pause-pane active" id="pane-stats">
+              <div class="pane-head">
+                <span class="panel-eyebrow">OFFICIAL LIVE TELEMETRY</span>
+                <h3>Match Statistics <em class="slash-accent">//</em></h3>
+              </div>
+              <div id="pause-stats-table" class="stats-compare"></div>
+            </div>
+
+            <!-- PANE 1: MATCH SETTINGS -->
+            <div class="pause-pane" id="pane-match">
+              <div class="pane-head">
+                <span class="panel-eyebrow">MATCH PREFERENCES</span>
+                <h3>Match Settings</h3>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>On-Screen Touch Controls</strong>
+                  <span>Auto-detect touch hardware, or force mobile pad on/off.</span>
+                </div>
+                <div class="seg-group setting-seg" id="set-touch-mode">
+                  <button class="seg active" data-val="auto">Auto</button>
+                  <button class="seg" data-val="on">On</button>
+                  <button class="seg" data-val="off">Off</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Bottom Control Guide</strong>
+                  <span>Show or hide the compact keyboard keycap bar during rallies.</span>
+                </div>
+                <button id="btn-toggle-guide-setting" class="toggle-pill on">ON</button>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Re-Center Court Camera</strong>
+                  <span>Snap free-look camera back behind your player immediately.</span>
+                </div>
+                <button id="btn-pause-recenter" class="btn-outline">Center (G)</button>
+              </div>
+            </div>
+
+            <!-- PANE 2: CONTROLS -->
+            <div class="pause-pane" id="pane-controls">
+              <div class="pane-head">
+                <span class="panel-eyebrow">OFFICIAL KEY BINDINGS</span>
+                <h3>Controls Reference</h3>
+              </div>
+
+              <div class="ctrl-ref-grid">
+                <div class="ctrl-ref-group">
+                  <h4>Attacking &amp; Touch Shots</h4>
+                  <div class="ctrl-ref-item"><span>Backhand (Left Side) / Short Serve</span><span class="ref-keys"><kbd>LMB</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Forehand (Right Side) / Long Serve</span><span class="ref-keys"><kbd>RMB</kbd><span class="key-sep">/</span><kbd>K</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Overhead / Jump Smash (Hold Both)</span><span class="ref-keys"><kbd>LMB+RMB</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Drop Shot (Pitch = Height)</span><span class="ref-keys"><kbd>Q</kbd><span class="key-sep">/</span><kbd>1</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Net Hairpin</span><span class="ref-keys"><kbd>E</kbd><span class="key-sep">/</span><kbd>2</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Flat Drive</span><span class="ref-keys"><kbd>F</kbd><span class="key-sep">/</span><kbd>3</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Smart Auto Stroke</span><span class="ref-keys"><kbd>J</kbd></span></div>
+                </div>
+
+                <div class="ctrl-ref-group">
+                  <h4>Movement, Footwork &amp; Camera</h4>
+                  <div class="ctrl-ref-item"><span>Move (Camera-Relative)</span><span class="ref-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Sprint</span><span class="ref-keys"><kbd>Shift</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Jump (Pair w/ LMB+RMB for Jump Smash)</span><span class="ref-keys"><kbd>Space</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Dive Save (Forecourt Auto-Net)</span><span class="ref-keys"><kbd>Z</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Split-Step Burst</span><span class="ref-keys"><kbd>X</kbd><span class="key-sep">/</span><kbd>Tab</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Reach Lunge (Mid/Back Defense, Manual Shot)</span><span class="ref-keys"><kbd>Ctrl</kbd></span></div>
+                  <div class="ctrl-ref-item"><span>Free-Look / Zoom / Cam Mode</span><span class="ref-keys"><kbd>Mouse</kbd><span class="key-sep">/</span><kbd>Scroll</kbd><span class="key-sep">/</span><kbd>C</kbd></span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- PANE 3: CAMERA SETTINGS -->
+            <div class="pause-pane" id="pane-camera">
+              <div class="pane-head">
+                <span class="panel-eyebrow">BROADCAST PERSPECTIVE</span>
+                <h3>Camera Settings</h3>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Camera Mode</strong>
+                  <span>Player Follow, BWF Broadcast TV, Dynamic Action, Tactical, or Free Orbit.</span>
+                </div>
+                <div class="seg-group setting-seg cam-seg" id="set-cam-mode">
+                  <button class="seg active" data-val="behind">Follow</button>
+                  <button class="seg" data-val="broadcast">Broadcast</button>
+                  <button class="seg" data-val="dynamic">Dynamic</button>
+                  <button class="seg" data-val="tactical">Tactical</button>
+                  <button class="seg" data-val="free">Free</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Camera Zoom</strong>
+                  <span>Adjust court distance (also available via Mouse Wheel or − / =).</span>
+                </div>
+                <div class="slider-control">
+                  <button id="btn-zoom-out" class="mini-btn" aria-label="Zoom Out">−</button>
+                  <input id="slider-zoom" type="range" min="78" max="142" value="100" />
+                  <button id="btn-zoom-in" class="mini-btn" aria-label="Zoom In">+</button>
+                  <span id="val-zoom" class="slider-val">100%</span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Free-Look Sensitivity</strong>
+                  <span>Control horizontal &amp; vertical camera aim speed.</span>
+                </div>
+                <div class="slider-control">
+                  <input id="slider-sens" type="range" min="15" max="60" value="30" />
+                  <span id="val-sens" class="slider-val">1.0x</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- PANE 4: AUDIO SETTINGS -->
+            <div class="pause-pane" id="pane-audio">
+              <div class="pane-head">
+                <span class="panel-eyebrow">STADIUM SOUND DESIGN</span>
+                <h3>Audio Settings</h3>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Master Audio</strong>
+                  <span>Mute or unmute all racket acoustics, footwork squeaks, and crowd audio.</span>
+                </div>
+                <button id="btn-audio-mute-setting" class="toggle-pill on">ON</button>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Master Volume</strong>
+                  <span>Adjust overall match audio output level.</span>
+                </div>
+                <div class="slider-control">
+                  <input id="slider-volume" type="range" min="0" max="100" value="85" />
+                  <span id="val-volume" class="slider-val">85%</span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Indoor Arena Acoustics (Reverb)</strong>
+                  <span>Simulates stadium hall reflections on smashes and shuttle strikes.</span>
+                </div>
+                <button id="btn-audio-reverb-setting" class="toggle-pill on">ON</button>
+              </div>
+            </div>
+
+            <!-- PANE 5: GRAPHICS SETTINGS -->
+            <div class="pause-pane" id="pane-graphics">
+              <div class="pane-head">
+                <span class="panel-eyebrow">RENDERING &amp; PERFORMANCE</span>
+                <h3>Graphics Settings</h3>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Visual Quality Preset</strong>
+                  <span id="val-graphics-desc">2K Soft Shadows • 4x MSAA • Stadium IBL • Selective Bloom</span>
+                </div>
+                <div class="seg-group setting-seg" id="set-graphics-quality">
+                  <button class="seg" data-val="low">Low</button>
+                  <button class="seg" data-val="medium">Medium</button>
+                  <button class="seg active" data-val="high">High</button>
+                  <button class="seg" data-val="ultra">Ultra</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>Active Viewport</strong>
+                  <span>Current 3D WebGL canvas resolution.</span>
+                </div>
+                <span id="val-viewport" class="setting-readonly">1920 × 1080</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Confirmation Dialog for Restart Match / Quit to Main Menu -->
+        <div id="pause-confirm-dialog" class="pause-confirm-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+          <div class="pause-confirm-card">
+            <span class="confirm-kicker">CONFIRM ACTION</span>
+            <h3 id="confirm-title">RESTART MATCH?</h3>
+            <p id="confirm-message">Current match score and telemetry will be reset.</p>
+            <div class="confirm-actions">
+              <button id="btn-confirm-cancel" class="btn-outline">Cancel</button>
+              <button id="btn-confirm-ok" class="btn-solid">Confirm</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Post-Match Official Tournament Result Screen -->
+      <div id="match-over-modal" class="modal hidden">
+        <div class="modal-card result-card wide-result">
+          <div class="modal-tag" id="match-over-kicker">OFFICIAL TOURNAMENT RESULT</div>
+          <h2 id="match-over-title">Player 1 Wins</h2>
+          <div id="match-over-games" class="result-games"></div>
+          <p id="match-over-score" class="modal-sub">21 - 15 • 21 - 18</p>
+          <div id="result-stats-compare" class="stats-compare compact-compare"></div>
+          <div class="match-stats result-stats">
+            <div class="stat-cell">
+              <span class="stat-label">DURATION</span>
+              <strong id="stat-duration">00:00</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">AVG RALLY</span>
+              <strong id="stat-avg-rally">0.0s</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">LONGEST RALLY</span>
+              <strong id="stat-longest-rally">0</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">TOP SMASH</span>
+              <strong id="stat-top-smash">0 km/h</strong>
+            </div>
+          </div>
+          <div class="modal-btns">
+            <button id="btn-rematch" class="btn-solid">Rematch</button>
+            <button id="btn-over-menu" class="btn-outline">Main Menu</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- AAA Sports Cinematic Menu Experience (NBA 2K-Inspired Composition over Live 3D Arena) -->
+      <div id="menu-overlay" class="menu-overlay">
+        <!-- Blurred Stadium Atmosphere, Dramatic Overhead Lighting & Court Depth -->
+        <div class="menu-atmosphere" aria-hidden="true">
+          <div class="atmo-blur-veil"></div>
+          <div class="atmo-vignette"></div>
+          <div class="atmo-spotlights"></div>
+          <div class="atmo-court-lines"></div>
+          <div class="atmo-particles">
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+
+        <!-- Cinematic Left Pro Badminton Player Key-Art Layer (Fades smoothly in Clubhouse 3D showcase) -->
+        <div class="menu-hero-art" aria-hidden="true">
+          <img src="/assets/hero-player.jpg" alt="" class="hero-player-img" />
+          <div class="hero-art-rim"></div>
+        </div>
+
+        <!-- Top AAA Broadcast Header: Badminton GO Brand Lockup + Skewed Mode Tabs + Server Status -->
+        <header class="menu-topbar">
+          <div class="topbar-brand">
+            <div class="brand-lockup">
+              <svg class="brand-emblem" viewBox="0 0 48 44" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="bgoCorkGrad" x1="22" y1="14" x2="42" y2="20" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#00e5a8" />
+                    <stop offset="1" stop-color="#38f9d7" />
+                  </linearGradient>
+                  <linearGradient id="bgoArrowGrad" x1="28" y1="6" x2="46" y2="26" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#38f9d7" />
+                    <stop offset="1" stop-color="#00b98a" />
+                  </linearGradient>
+                </defs>
+                <path d="M4 21L21 15.2L22.8 18.8L7.5 25Z" fill="#ffffff" />
+                <path d="M8 28.2L23 20.4L24.8 23.6L11.2 32.2Z" fill="#c8fff1" />
+                <path d="M13.5 35.5L24.8 24.4L27.2 27.6L17.4 39.2Z" fill="#70efd0" />
+                <path d="M24.2 14.8C27.8 12.2 32.6 13.1 34.8 16.4C37 19.6 35.8 24.3 32.1 26.8L24.2 14.8Z" fill="url(#bgoCorkGrad)" />
+                <path d="M33.2 6.5L45.4 12.8L38.4 25.8L34.8 23.2L40.2 14.5L30.8 9.8Z" fill="url(#bgoArrowGrad)" />
+              </svg>
+              <div class="brand-wordmark">
+                <div class="bw-main">
+                  <span class="bw-badminton">BADMINTON</span>
+                  <span class="bw-go-badge">GO</span>
+                </div>
+                <span class="brand-series">WORLD CIRCUIT 3D</span>
+              </div>
+            </div>
+          </div>
+
+          <nav class="tabs" aria-label="Game Modes">
+            <button class="tab active" data-tab="solo"><span>Exhibition</span></button>
+            <button class="tab" data-tab="party"><span>Online Party</span></button>
+            <button class="tab" data-tab="locker"><span>Clubhouse</span></button>
+          </nav>
+
+          <div class="topbar-status">
+            <div id="auth-guest-actions" class="auth-topbar-group">
+              <button id="btn-open-signin" class="topbar-auth-btn" type="button">Sign In</button>
+              <button id="btn-open-signup" class="topbar-auth-btn primary" type="button">Sign Up</button>
+            </div>
+            <div id="auth-user-pill" class="auth-user-pill hidden">
+              <span id="auth-pill-flag" class="auth-pill-flag"></span>
+              <span id="auth-pill-name" class="auth-pill-name">PLAYER 1</span>
+              <button id="btn-signout" class="auth-signout-btn" type="button" title="Sign Out">Sign Out</button>
+            </div>
+            <span class="net-status" id="server-pill">Server Offline</span>
+          </div>
+        </header>
+
+        <!-- Main Cinematic Two-Column Stage: Left Pro Athlete Hero + Right Match Setup Console -->
+        <main class="menu-stage">
+          <!-- Left Open Hero Column (Frames the Pro Badminton Athlete + Badminton GO Cover Lockup) -->
+          <section class="menu-hero">
+            <div class="hero-cover-lockup">
+              <div class="hcl-kicker">
+                <span class="hcl-dot"></span>
+                <span>WORLD CIRCUIT EDITION</span>
+              </div>
+              <div class="hcl-title-row">
+                <span class="hcl-word">BADMINTON</span>
+                <span class="hcl-go">GO</span>
+              </div>
+              <div class="hcl-meta-row">
+                <span>AERODYNAMIC PHYSICS</span>
+                <i></i>
+                <span>1V1 &amp; 2V2 ONLINE</span>
+                <i></i>
+                <span>PRO FOOTWORK</span>
+              </div>
+            </div>
+
+            <!-- Live 3D Clubhouse Preview Info Pill (visible in Clubhouse tab) -->
+            <div id="locker-preview-hud" class="locker-preview-hud" aria-live="polite">
+              <div class="lph-top">
+                <span id="lph-flag" class="country-flag-box" aria-hidden="true"></span>
+                <div class="lph-id">
+                  <span class="lph-kicker">LIVE 3D PREVIEW &bull; DRAG TO ROTATE</span>
+                  <strong id="lph-name">PLAYER 1</strong>
+                </div>
+              </div>
+              <div class="lph-specs">
+                <span id="lph-kit">Kit: National Azure</span>
+                <span class="lph-sep">&middot;</span>
+                <span id="lph-racket">AeroStrike 70</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right AAA Match Setup Stage -->
+          <aside class="menu-rail">
+            <div class="rail-scroll">
+              <!-- TAB 1: EXHIBITION -->
+              <section class="tab-panel active" id="panel-solo">
+                <div class="panel-header">
+                  <span class="panel-eyebrow">MATCH SETUP</span>
+                  <h2 class="panel-title">Exhibition Match</h2>
+                  <span class="panel-accent-bar"></span>
+                </div>
+
+                <!-- 1. TOURNAMENT EVENT (3 Focused Tournament Events) -->
+                <div class="block">
+                  <label class="field-label">Tournament Event</label>
+                  <div class="tour-strip" id="solo-tournament">
+                    <button class="tour-chip active" data-val="world_tour">
+                      <span class="tc-icon" aria-hidden="true">
+                        <svg viewBox="0 0 36 32" fill="none">
+                          <path d="M18 5L22.5 14H13.5L18 5Z" fill="currentColor" opacity="0.92" />
+                          <path d="M13.5 14L15 21H21L22.5 14H13.5Z" stroke="currentColor" stroke-width="1.6" />
+                          <circle cx="18" cy="23.5" r="2.8" fill="currentColor" />
+                          <path d="M7.5 12C5.5 17 7.5 23.5 12.5 26.5M28.5 12C30.5 17 28.5 23.5 23.5 26.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.72" />
+                        </svg>
+                      </span>
+                      <span class="tc-name">World<br />Tour</span>
+                    </button>
+
+                    <button class="tour-chip" data-val="apex_open">
+                      <span class="tc-icon" aria-hidden="true">
+                        <svg viewBox="0 0 36 32" fill="none">
+                          <path d="M6 21L17.5 14.5L19.5 18L9.5 24.5Z" fill="currentColor" opacity="0.9" />
+                          <path d="M10.5 26L20.5 19.5L22.5 22.8L13.5 28.5Z" fill="currentColor" opacity="0.65" />
+                          <path d="M21 7.5L30.5 12.2L25 22L22 20L26.2 13.4L19 9.8Z" fill="#00e5a8" />
+                        </svg>
+                      </span>
+                      <span class="tc-name">GO<br />Open</span>
+                    </button>
+
+                    <button class="tour-chip tour-gold" data-val="finals">
+                      <span class="tc-icon" aria-hidden="true">
+                        <svg viewBox="0 0 36 32" fill="none">
+                          <path d="M7 22L10 9L18 15.5L26 9L29 22H7Z" fill="currentColor" />
+                          <rect x="8" y="24" width="20" height="2.4" rx="1" fill="currentColor" />
+                        </svg>
+                      </span>
+                      <span class="tc-name">GO<br />Finals</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 2. DISCIPLINE (Large Silhouette Selection Cards) -->
+                <div class="block">
+                  <label class="field-label">Discipline</label>
+                  <div class="seg-group mode-cards" id="solo-format">
+                    <button class="seg mode-card active" data-val="1v1">
+                      <span class="mode-silhouette" aria-hidden="true">
+                        <svg viewBox="0 0 88 86" fill="none">
+                          <ellipse cx="44" cy="12" rx="6.5" ry="9" transform="rotate(24 44 12)" stroke="currentColor" stroke-width="2.4" />
+                          <line x1="40" y1="20" x2="31" y2="38" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+                          <circle cx="51" cy="27" r="6.2" fill="currentColor" />
+                          <path d="M31 38L43 34L54 37L69 30" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" />
+                          <path d="M47 35L42 54L29 73M44 53L56 76" stroke="currentColor" stroke-width="6.4" stroke-linecap="round" stroke-linejoin="round" />
+                          <path d="M43 35L53 38L48 54L39 52L43 35Z" fill="currentColor" />
+                        </svg>
+                      </span>
+                      <span class="mode-copy">
+                        <strong class="mode-num">1V1</strong>
+                        <strong class="mode-name">SINGLES</strong>
+                        <span class="mode-desc">Inner Tramlines • Tactical</span>
+                      </span>
+                      <span class="card-check" aria-hidden="true">
+                        <svg viewBox="0 0 14 14" fill="none">
+                          <path d="M3 7.2L5.8 10L11 4.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </span>
+                    </button>
+
+                    <button class="seg mode-card" data-val="2v2">
+                      <span class="mode-silhouette doubles" aria-hidden="true">
+                        <svg viewBox="0 0 108 86" fill="none">
+                          <!-- Back player smashing -->
+                          <ellipse cx="64" cy="13" rx="5.5" ry="7.8" transform="rotate(-18 64 13)" stroke="currentColor" stroke-width="2.2" />
+                          <line x1="67" y1="20" x2="71" y2="36" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                          <circle cx="75" cy="30" r="5.4" fill="currentColor" />
+                          <path d="M71 36L82 40L94 34" stroke="currentColor" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+                          <path d="M77 39L72 56L59 74M74 55L86 76" stroke="currentColor" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round" />
+                          <!-- Front partner covering net -->
+                          <ellipse cx="44" cy="25" rx="4.8" ry="6.8" transform="rotate(28 44 25)" stroke="currentColor" stroke-width="2" opacity="0.82" />
+                          <line x1="40" y1="31" x2="35" y2="44" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.82" />
+                          <circle cx="29" cy="38" r="5" fill="currentColor" opacity="0.82" />
+                          <path d="M35 44L25 46L15 41" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.82" />
+                          <path d="M27 46L23 61L14 75M25 60L35 76" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.82" />
+                        </svg>
+                      </span>
+                      <span class="mode-copy">
+                        <strong class="mode-num">2V2</strong>
+                        <strong class="mode-name">DOUBLES</strong>
+                        <span class="mode-desc">Full Court • Rotation</span>
+                      </span>
+                      <span class="card-check" aria-hidden="true">
+                        <svg viewBox="0 0 14 14" fill="none">
+                          <path d="M3 7.2L5.8 10L11 4.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 3. OPPONENT TIER (3 Competitive Identity Cards) -->
+                <div class="block">
+                  <label class="field-label">Opponent Tier</label>
+                  <div class="seg-group tier-cards" id="solo-diff">
+                    <button class="seg tier-card" data-val="club">
+                      <span class="tier-rank" aria-hidden="true">
+                        <svg viewBox="0 0 28 22" fill="none">
+                          <path d="M6 16L14 10.5L22 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                          <path d="M6 11.5L14 6L22 11.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.72" />
+                          <path d="M8.5 7L14 3.2L19.5 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.45" />
+                        </svg>
+                      </span>
+                      <strong class="tier-name">Club</strong>
+                      <span class="tier-bars"><i></i><i class="dim"></i><i class="dim"></i></span>
+                    </button>
+
+                    <button class="seg tier-card active" data-val="national">
+                      <span class="tier-rank" aria-hidden="true">
+                        <svg viewBox="0 0 32 24" fill="none">
+                          <path d="M16 4L18.2 9.4L24 9.8L19.5 13.5L20.9 19.2L16 16.1L11.1 19.2L12.5 13.5L8 9.8L13.8 9.4L16 4Z" fill="currentColor" />
+                          <path d="M6 6.5C3.8 11 4.8 16.5 9 19.5M26 6.5C28.2 11 27.2 16.5 23 19.5" stroke="#00d49a" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
+                      </span>
+                      <strong class="tier-name">National</strong>
+                      <span class="tier-bars"><i></i><i></i><i class="dim"></i></span>
+                    </button>
+
+                    <button class="seg tier-card tier-elite" data-val="world_tour">
+                      <span class="tier-rank" aria-hidden="true">
+                        <svg viewBox="0 0 30 22" fill="none">
+                          <path d="M4 17L7 6.5L15 12L23 6.5L26 17H4Z" fill="currentColor" />
+                          <rect x="5" y="18.8" width="20" height="2.2" rx="1" fill="currentColor" />
+                        </svg>
+                      </span>
+                      <strong class="tier-name">World Tour</strong>
+                      <span class="tier-bars"><i></i><i></i><i></i></span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 4. OFFICIAL BWF 21-POINT RULESET PANEL -->
+                <div class="rules-panel">
+                  <div class="rules-head">
+                    <span class="rules-bwf-pill">BWF</span>
+                    <span class="rules-head-div"></span>
+                    <span>OFFICIAL BWF 21-POINT RULESET</span>
+                  </div>
+                  <ul class="rules-list">
+                    <li>
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M15.5 7.5A6 6 0 0 0 5.4 6.2M4.5 12.5A6 6 0 0 0 14.6 13.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <path d="M15.8 4.2V7.8H12.2M4.2 15.8V12.2H7.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                      <span>Diagonal <br />Service Rotation</span>
+                    </li>
+                    <li>
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M3 8H12.5C14.2 8 15.2 7 15.2 5.6C15.2 4.3 14.2 3.4 13 3.4C11.9 3.4 11.1 4.1 11 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <path d="M3 11.5H15.5C17 11.5 17.8 12.4 17.8 13.7C17.8 15 16.9 15.9 15.6 15.9C14.6 15.9 13.8 15.3 13.6 14.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <path d="M3 14.8H9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                      </svg>
+                      <span>Quadratic <br />Air Drag</span>
+                    </li>
+                    <li>
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <rect x="2.5" y="4" width="15" height="12" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+                        <line x1="10" y1="4" x2="10" y2="16" stroke="currentColor" stroke-width="1.4" />
+                        <line x1="2.5" y1="8.2" x2="17.5" y2="8.2" stroke="currentColor" stroke-width="1.2" opacity="0.7" />
+                        <line x1="2.5" y1="11.8" x2="17.5" y2="11.8" stroke="currentColor" stroke-width="1.2" opacity="0.7" />
+                        <line x1="6.2" y1="4" x2="6.2" y2="16" stroke="currentColor" stroke-width="1.2" opacity="0.7" />
+                        <line x1="13.8" y1="4" x2="13.8" y2="16" stroke="currentColor" stroke-width="1.2" opacity="0.7" />
+                      </svg>
+                      <span>Full Free-Look <br />Court Movement</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <!-- 5. DOMINANT SKEWED EMERALD ENTER COURT CTA -->
+                <button id="btn-start-solo" class="btn-solid btn-cta full">
+                  <span class="cta-inner">
+                    <span class="cta-label">Enter Court</span>
+                    <svg class="cta-arrow" viewBox="0 0 22 20" fill="none" aria-hidden="true">
+                      <path d="M3 10H18M12.5 4.5L18 10L12.5 15.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </span>
+                </button>
+              </section>
+
+              <!-- TAB 2: ONLINE PARTY -->
+              <section class="tab-panel" id="panel-party">
+                <div class="panel-header">
+                  <span class="panel-eyebrow">MULTIPLAYER LOBBY</span>
+                  <h2 class="panel-title">Online Party</h2>
+                </div>
+
+                <div id="party-entry">
+                  <div class="party-stack">
+                    <div class="sub-card">
+                      <div class="sub-card-head">Host a Lobby</div>
+                      <div class="seg-group" id="party-create-format">
+                        <button class="seg active" data-val="1v1">1v1 Singles</button>
+                        <button class="seg" data-val="2v2">2v2 Doubles</button>
+                      </div>
+                      <button id="btn-create-party" class="btn-solid full">Create Party</button>
+                    </div>
+
+                    <div class="sub-card">
+                      <div class="sub-card-head">Join by Invite Code</div>
+                      <div class="join-row">
+                        <input
+                          id="input-party-code"
+                          type="text"
+                          maxlength="5"
+                          placeholder="CODE"
+                          class="text-input code-input"
+                        />
+                        <button id="btn-join-party" class="btn-outline">Join</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div id="party-error" class="error-banner hidden"></div>
+                </div>
+
+                <div id="party-room" class="hidden">
+                  <div class="room-top">
+                    <div>
+                      <span class="field-label">INVITE CODE</span>
+                      <div class="room-code-row">
+                        <strong id="room-code-text">-----</strong>
+                        <button id="btn-copy-code" class="mini-btn">Copy</button>
+                      </div>
+                    </div>
+                    <div class="seg-group compact" id="room-format-group">
+                      <button class="seg" data-val="1v1">1v1</button>
+                      <button class="seg" data-val="2v2">2v2</button>
+                    </div>
+                  </div>
+
+                  <div class="party-bot-row">
+                    <label class="check-label">
+                      <input type="checkbox" id="chk-fill-ai" checked />
+                      Fill empty seats with AI bots
+                    </label>
+                    <div class="seg-group compact" id="room-ai-diff-group">
+                      <button class="seg" data-val="club">Club</button>
+                      <button class="seg active" data-val="national">National</button>
+                      <button class="seg" data-val="world_tour">Tour</button>
+                    </div>
+                  </div>
+
+                  <div class="teams-grid">
+                    <div class="team-col">
+                      <div class="team-head">
+                        <span>TEAM A</span>
+                        <button id="btn-join-team-a" class="mini-btn">Switch</button>
+                      </div>
+                      <div id="team-a-list" class="member-list"></div>
+                    </div>
+                    <div class="team-col">
+                      <div class="team-head">
+                        <span>TEAM B</span>
+                        <button id="btn-join-team-b" class="mini-btn">Switch</button>
+                      </div>
+                      <div id="team-b-list" class="member-list"></div>
+                    </div>
+                  </div>
+
+                  <div id="room-error" class="error-banner hidden"></div>
+
+                  <div class="room-footer">
+                    <button id="btn-leave-party" class="btn-outline">Leave</button>
+                    <div class="room-footer-right">
+                      <button id="btn-ready" class="btn-outline">Ready</button>
+                      <button id="btn-start-party" class="btn-solid">Start Match</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- TAB 3: CLUBHOUSE -->
+              <section class="tab-panel" id="panel-locker">
+                <div class="panel-header">
+                  <span class="panel-eyebrow">ATHLETE LOADOUT</span>
+                  <h2 class="panel-title">Clubhouse</h2>
+                </div>
+
+                <div class="locker-account-card" id="locker-account-card">
+                  <div class="lac-info">
+                    <span class="lac-kicker" id="lac-status-label">GUEST ATHLETE</span>
+                    <strong class="lac-sub" id="lac-email-label">Sign in to reserve your unique name &amp; country flag</strong>
+                  </div>
+                  <button id="btn-locker-auth" class="mini-btn" type="button">Sign In / Sign Up</button>
+                </div>
+
+                <div class="block-row">
+                  <div class="block">
+                    <label class="field-label" for="input-player-name">Username (Spaces Allowed)</label>
+                    <input id="input-player-name" type="text" maxlength="20" class="text-input" value="Player 1" />
+                  </div>
+                  <div class="block">
+                    <label class="field-label" for="select-player-country">Country Flag</label>
+                    <div class="country-select-wrap">
+                      <span id="locker-country-flag" class="country-flag-box"></span>
+                      <select id="select-player-country" class="text-input country-select"></select>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="block">
+                  <label class="field-label">Kit Preset</label>
+                  <div id="outfit-list" class="chip-grid"></div>
+                </div>
+
+                <div class="block">
+                  <label class="field-label">Skin Tone</label>
+                  <div id="skin-swatches" class="swatch-row"></div>
+                </div>
+
+                <div class="block">
+                  <label class="field-label">Racket Frame</label>
+                  <div id="racket-list" class="racket-list"></div>
+                </div>
+              </section>
+            </div>
+          </aside>
+        </main>
+      </div>
+    </div>
+
+    <!-- ATHLETE ACCOUNT SIGN IN / SIGN UP MODAL -->
+    <div id="auth-modal" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+      <div class="auth-shell">
+        <header class="auth-head">
+          <div>
+            <span class="auth-eyebrow">BADMINTON GO • PRO ID</span>
+            <h2 id="auth-modal-title">ATHLETE ACCOUNT</h2>
+          </div>
+          <button id="btn-close-auth" class="auth-close-btn" type="button" aria-label="Close">✕</button>
+        </header>
+
+        <div class="auth-tabs" role="tablist">
+          <button id="tab-auth-signin" class="auth-tab active" type="button" data-mode="signin">Sign In</button>
+          <button id="tab-auth-signup" class="auth-tab" type="button" data-mode="signup">Create Account</button>
+        </div>
+
+        <div id="auth-error" class="error-banner hidden"></div>
+
+        <form id="form-signin" class="auth-form" autocomplete="on">
+          <div class="block">
+            <label class="field-label" for="auth-si-identifier">Email or Username</label>
+            <input id="auth-si-identifier" type="text" class="text-input" placeholder="you@example.com or Lee Chong Wei" required />
+          </div>
+          <div class="block">
+            <label class="field-label" for="auth-si-password">Password</label>
+            <div class="pw-wrap">
+              <input id="auth-si-password" type="password" class="text-input" placeholder="Enter your password" required />
+              <button class="pw-toggle" type="button" data-target="auth-si-password" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <button id="btn-submit-signin" class="btn-solid full" type="submit">Sign In</button>
+        </form>
+
+        <form id="form-signup" class="auth-form hidden" autocomplete="on">
+          <div class="block">
+            <div class="field-label-row">
+              <label class="field-label" for="auth-su-username">Unique Username (Spaces Allowed)</label>
+              <span id="auth-username-status" class="username-status"></span>
+            </div>
+            <input
+              id="auth-su-username"
+              type="text"
+              maxlength="20"
+              class="text-input"
+              placeholder="e.g. Lee Chong Wei"
+              required
+            />
+          </div>
+
+          <div class="block">
+            <label class="field-label" for="auth-su-country">Country / National Team Flag</label>
+            <div class="country-select-wrap">
+              <span id="auth-su-flag-preview" class="country-flag-box lg"></span>
+              <select id="auth-su-country" class="text-input country-select" required></select>
+            </div>
+          </div>
+
+          <div class="block">
+            <label class="field-label" for="auth-su-email">Email Address</label>
+            <input id="auth-su-email" type="email" class="text-input" placeholder="athlete@domain.com" required />
+          </div>
+
+          <div class="block-row">
+            <div class="block">
+              <label class="field-label" for="auth-su-password">Password</label>
+              <div class="pw-wrap">
+                <input id="auth-su-password" type="password" minlength="6" maxlength="72" class="text-input" placeholder="Min 6 characters" required />
+                <button class="pw-toggle" type="button" data-target="auth-su-password" aria-label="Show password">Show</button>
+              </div>
+            </div>
+            <div class="block">
+              <label class="field-label" for="auth-su-confirm">Confirm Password</label>
+              <div class="pw-wrap">
+                <input id="auth-su-confirm" type="password" minlength="6" maxlength="72" class="text-input" placeholder="Repeat password" required />
+                <button class="pw-toggle" type="button" data-target="auth-su-confirm" aria-label="Show password">Show</button>
+              </div>
+            </div>
+          </div>
+
+          <button id="btn-submit-signup" class="btn-solid full" type="submit">Create Athlete Account</button>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

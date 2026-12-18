@@ -1,0 +1,678 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocket, WebSocketServer } from 'ws';
+import { RACKET_CATALOG } from '../shared/constants.ts';
+import { getCountryByCode } from '../shared/countries.ts';
+import { AuthStore } from './authStore.ts';
+import {
+  BadmintonMatchEngine,
+  type PlayerSlotConfig,
+} from '../shared/matchEngine.ts';
+import type {
+  AIDifficulty,
+  CharacterLoadout,
+  ClientToServerMessage,
+  MatchFormat,
+  PartyMember,
+  PartyState,
+  ServerToClientMessage,
+  TeamSide,
+} from '../shared/types.ts';
+
+const PORT = Number(process.env.PORT ?? 3001);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.resolve(__dirname, '../dist');
+const authStore = new AuthStore();
+
+interface ConnectedClient {
+  id: string;
+  ws: WebSocket;
+  isAlive: boolean;
+  partyCode: string | null;
+}
+
+interface PartyRoom {
+  code: string;
+  format: MatchFormat;
+  hostId: string;
+  fillWithAI: boolean;
+  aiDifficulty: AIDifficulty;
+  members: Map<string, PartyMember>;
+  engine: BadmintonMatchEngine | null;
+  loopHandle: ReturnType<typeof setInterval> | null;
+}
+
+const clients = new Map<string, ConnectedClient>();
+const parties = new Map<string, PartyRoom>();
+
+let nextClientSeq = 1;
+
+function randomPartyCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 5; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return parties.has(code) ? randomPartyCode() : code;
+}
+
+function sanitizeHex(val: unknown, fallback: string): string {
+  return typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim()) ? val.trim() : fallback;
+}
+
+export function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined, fallbackName = 'Player'): CharacterLoadout {
+  const validHair = raw?.hairStyle === 'buzz' || raw?.hairStyle === 'short' || raw?.hairStyle === 'swept'
+    ? raw.hairStyle
+    : 'short';
+  const validRacket = RACKET_CATALOG.some((r) => r.id === raw?.racketId)
+    ? raw!.racketId!
+    : RACKET_CATALOG[0].id;
+  const cleanName =
+    typeof raw?.displayName === 'string'
+      ? raw.displayName.trim().replace(/\s+/g, ' ').slice(0, 20)
+      : '';
+  return {
+    displayName: cleanName || fallbackName,
+    countryCode: getCountryByCode(raw?.countryCode).code,
+    skinTone: sanitizeHex(raw?.skinTone, '#e0a984'),
+    hairColor: sanitizeHex(raw?.hairColor, '#18181b'),
+    hairStyle: validHair,
+    jerseyColor: sanitizeHex(raw?.jerseyColor, '#1d4ed8'),
+    shortsColor: sanitizeHex(raw?.shortsColor, '#0f172a'),
+    shoeColor: sanitizeHex(raw?.shoeColor, '#f8fafc'),
+    racketId: validRacket,
+  };
+}
+
+function send(ws: WebSocket, msg: ServerToClientMessage): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function serializeParty(room: PartyRoom): PartyState {
+  return {
+    code: room.code,
+    format: room.format,
+    hostId: room.hostId,
+    fillWithAI: room.fillWithAI,
+    aiDifficulty: room.aiDifficulty,
+    inMatch: room.engine !== null,
+    members: Array.from(room.members.values()),
+  };
+}
+
+function broadcastParty(room: PartyRoom): void {
+  const msg: ServerToClientMessage = {
+    type: 'party_state',
+    party: serializeParty(room),
+  };
+  for (const memberId of room.members.keys()) {
+    const c = clients.get(memberId);
+    if (c) send(c.ws, msg);
+  }
+}
+
+function stopRoomMatch(room: PartyRoom): void {
+  if (room.loopHandle) {
+    clearInterval(room.loopHandle);
+    room.loopHandle = null;
+  }
+  room.engine = null;
+}
+
+function removeClientFromParty(client: ConnectedClient): void {
+  if (!client.partyCode) return;
+  const room = parties.get(client.partyCode);
+  client.partyCode = null;
+  if (!room) return;
+
+  room.members.delete(client.id);
+  if (room.members.size === 0) {
+    stopRoomMatch(room);
+    parties.delete(room.code);
+    return;
+  }
+
+  // Reassign host if needed
+  if (room.hostId === client.id) {
+    const nextHost = room.members.values().next().value;
+    if (nextHost) {
+      room.hostId = nextHost.id;
+      nextHost.isHost = true;
+    }
+  }
+
+  // Convert disconnected human slot to AI if match is live
+  if (room.engine) {
+    const simPlayer = room.engine.players.find((p) => p.id === client.id);
+    if (simPlayer) {
+      simPlayer.isAI = true;
+      simPlayer.name = `${simPlayer.name} (AI)`;
+    }
+  }
+
+  broadcastParty(room);
+}
+
+function defaultAILoadout(idx: number, side: TeamSide): CharacterLoadout {
+  return {
+    displayName: `Pro Bot ${idx + 1}`,
+    countryCode: side === 'A' ? 'INT' : idx % 2 === 0 ? 'DEN' : 'JPN',
+    skinTone: idx % 2 === 0 ? '#e0a984' : '#9c6644',
+    hairColor: '#1e1b18',
+    hairStyle: idx % 2 === 0 ? 'short' : 'swept',
+    jerseyColor: side === 'A' ? '#1d4ed8' : '#dc2626',
+    shortsColor: '#111827',
+    shoeColor: '#f8fafc',
+    racketId: idx % 2 === 0 ? 'aero-club' : 'voltric-pro',
+  };
+}
+
+function startRoomMatch(room: PartyRoom): string | null {
+  const maxPerSide = room.format === '1v1' ? 1 : 2;
+  const sideA = Array.from(room.members.values()).filter((m) => m.side === 'A');
+  const sideB = Array.from(room.members.values()).filter((m) => m.side === 'B');
+
+  if (sideA.length > maxPerSide || sideB.length > maxPerSide) {
+    return `Too many players on one side for ${room.format} (max ${maxPerSide} per team).`;
+  }
+
+  if (!room.fillWithAI && (sideA.length < maxPerSide || sideB.length < maxPerSide)) {
+    return `Need ${maxPerSide} player(s) per team for ${room.format}, or enable "Fill Empty Slots with AI".`;
+  }
+
+  const slots: PlayerSlotConfig[] = [];
+
+  for (let i = 0; i < maxPerSide; i++) {
+    const m = sideA[i];
+    if (m) {
+      slots.push({
+        id: m.id,
+        name: m.name,
+        side: 'A',
+        slotIndex: i,
+        isAI: false,
+        difficulty: room.aiDifficulty,
+        loadout: m.loadout,
+      });
+    } else {
+      slots.push({
+        id: `ai-A-${i}`,
+        name: `Bot A${i + 1}`,
+        side: 'A',
+        slotIndex: i,
+        isAI: true,
+        difficulty: room.aiDifficulty,
+        loadout: defaultAILoadout(i, 'A'),
+      });
+    }
+  }
+
+  for (let i = 0; i < maxPerSide; i++) {
+    const m = sideB[i];
+    if (m) {
+      slots.push({
+        id: m.id,
+        name: m.name,
+        side: 'B',
+        slotIndex: i,
+        isAI: false,
+        difficulty: room.aiDifficulty,
+        loadout: m.loadout,
+      });
+    } else {
+      slots.push({
+        id: `ai-B-${i}`,
+        name: `Bot B${i + 1}`,
+        side: 'B',
+        slotIndex: i,
+        isAI: true,
+        difficulty: room.aiDifficulty,
+        loadout: defaultAILoadout(i + 2, 'B'),
+      });
+    }
+  }
+
+  stopRoomMatch(room);
+  room.engine = new BadmintonMatchEngine(room.format, slots);
+
+  for (const memberId of room.members.keys()) {
+    const c = clients.get(memberId);
+    if (c) {
+      send(c.ws, {
+        type: 'match_started',
+        format: room.format,
+        localPlayerId: memberId,
+      });
+    }
+  }
+  broadcastParty(room);
+
+  let stepCount = 0;
+  let lastBroadcastEventId = -1;
+  const tickRateHz = 60;
+  const dt = 1 / tickRateHz;
+
+  room.loopHandle = setInterval(() => {
+    if (!room.engine) return;
+    room.engine.step(dt);
+    stepCount += 1;
+    const curEventId = room.engine.lastEvent?.id ?? -1;
+    const hasNewEvent = curEventId !== lastBroadcastEventId;
+    // Broadcast smooth 30Hz snapshots + immediate frame on any new match event (hit, call, score, game/match end)
+    if (stepCount % 2 === 0 || hasNewEvent) {
+      lastBroadcastEventId = curEventId;
+      const snap = room.engine.getSnapshot();
+      for (const memberId of room.members.keys()) {
+        const c = clients.get(memberId);
+        if (!c) continue;
+        const viewer = snap.players.find((p) => p.id === memberId);
+        const viewerSide = viewer?.side;
+        // Competitive multiplayer privacy: do not leak opposing players' live stamina or active charge meter
+        const filteredSnap = {
+          ...snap,
+          players: snap.players.map((p) =>
+            viewerSide && p.side !== viewerSide
+              ? {
+                  ...p,
+                  stamina: 100,
+                  staminaTier: 'fresh' as const,
+                  chargeActive: false,
+                  chargeShotType: null,
+                  chargeLevel: 0,
+                  lastReleaseTimer: 0,
+                }
+              : p
+          ),
+        };
+        const msg: ServerToClientMessage = {
+          type: 'match_snapshot',
+          snapshot: filteredSnap,
+        };
+        send(c.ws, msg);
+      }
+    }
+  }, 1000 / tickRateHz);
+
+  return null;
+}
+
+function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+  });
+  res.end(JSON.stringify(payload));
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function tryServeDistFile(urlPath: string, res: http.ServerResponse): boolean {
+  if (!fs.existsSync(DIST_DIR)) return false;
+  const decoded = decodeURIComponent(urlPath.split('?')[0]);
+  const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const resolved = path.resolve(DIST_DIR, rel);
+  if (!resolved.startsWith(DIST_DIR + path.sep) && resolved !== path.join(DIST_DIR, 'index.html')) {
+    return false;
+  }
+
+  let filePath = resolved;
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    const ext = path.extname(rel);
+    if (ext) return false;
+    filePath = path.join(DIST_DIR, 'index.html');
+    if (!fs.existsSync(filePath)) return false;
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
+  const cacheControl =
+    ext === '.html'
+      ? 'no-cache'
+      : rel.startsWith('assets/')
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=86400';
+
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Cache-Control': cacheControl,
+  });
+  fs.createReadStream(filePath).pipe(res);
+  return true;
+}
+
+function readJsonBody<T>(req: http.IncomingMessage): Promise<T | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    req.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes <= 64 * 1024) chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? (JSON.parse(text) as T) : ({} as T));
+      } catch {
+        resolve(null);
+      }
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
+function bearerTokenFrom(req: http.IncomingMessage): string | undefined {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return undefined;
+  return header.slice(7).trim();
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://localhost:${PORT}`);
+  const method = (req.method || 'GET').toUpperCase();
+
+  if (method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    });
+    res.end();
+    return;
+  }
+
+  if (url.pathname === '/api/health' && method === 'GET') {
+    sendJson(res, 200, {
+      ok: true,
+      service: 'badminton-go-server',
+      parties: parties.size,
+      clients: clients.size,
+    });
+    return;
+  }
+
+  if (url.pathname === '/api/auth/check-username' && method === 'GET') {
+    const u = url.searchParams.get('u') || '';
+    const me = authStore.verifyToken(bearerTokenFrom(req));
+    const check = authStore.checkUsernameAvailability(u, me?.id);
+    sendJson(res, 200, check);
+    return;
+  }
+
+  if (url.pathname === '/api/auth/signup' && method === 'POST') {
+    const body = await readJsonBody<{
+      username?: string;
+      email?: string;
+      password?: string;
+      countryCode?: string;
+      loadout?: Partial<CharacterLoadout>;
+    }>(req);
+    if (!body) {
+      sendJson(res, 400, { error: 'Invalid request body.' });
+      return;
+    }
+    const result = authStore.signUp({
+      username: body.username ?? '',
+      email: body.email ?? '',
+      password: body.password ?? '',
+      countryCode: body.countryCode,
+      loadout: body.loadout,
+    });
+    if (!result.ok) {
+      sendJson(res, result.status, { error: result.error });
+      return;
+    }
+    sendJson(res, 201, { token: result.token, user: result.user });
+    return;
+  }
+
+  if (url.pathname === '/api/auth/signin' && method === 'POST') {
+    const body = await readJsonBody<{ identifier?: string; password?: string }>(req);
+    if (!body) {
+      sendJson(res, 400, { error: 'Invalid request body.' });
+      return;
+    }
+    const result = authStore.signIn({
+      identifier: body.identifier ?? '',
+      password: body.password ?? '',
+    });
+    if (!result.ok) {
+      sendJson(res, result.status, { error: result.error });
+      return;
+    }
+    sendJson(res, 200, { token: result.token, user: result.user });
+    return;
+  }
+
+  if (url.pathname === '/api/auth/me' && method === 'GET') {
+    const user = authStore.verifyToken(bearerTokenFrom(req));
+    if (!user) {
+      sendJson(res, 401, { error: 'Not authenticated.' });
+      return;
+    }
+    sendJson(res, 200, { user });
+    return;
+  }
+
+  if (url.pathname === '/api/auth/profile' && method === 'PUT') {
+    const user = authStore.verifyToken(bearerTokenFrom(req));
+    if (!user) {
+      sendJson(res, 401, { error: 'Not authenticated.' });
+      return;
+    }
+    const body = await readJsonBody<{
+      username?: string;
+      countryCode?: string;
+      loadout?: Partial<CharacterLoadout>;
+    }>(req);
+    if (!body) {
+      sendJson(res, 400, { error: 'Invalid request body.' });
+      return;
+    }
+    const result = authStore.updateProfile(user.id, body);
+    if (!result.ok) {
+      sendJson(res, result.status, { error: result.error });
+      return;
+    }
+    sendJson(res, 200, { user: result.user });
+    return;
+  }
+
+  if (method === 'GET' && !url.pathname.startsWith('/api/') && tryServeDistFile(url.pathname, res)) {
+    return;
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    service: 'badminton-go-server',
+    parties: parties.size,
+    clients: clients.size,
+  });
+});
+
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+wss.on('connection', (ws) => {
+  const clientId = `p-${nextClientSeq++}`;
+  const client: ConnectedClient = { id: clientId, ws, isAlive: true, partyCode: null };
+  clients.set(clientId, client);
+  send(ws, { type: 'welcome', clientId });
+
+  ws.on('pong', () => {
+    client.isAlive = true;
+  });
+
+  ws.on('message', (raw) => {
+    client.isAlive = true;
+    let msg: ClientToServerMessage;
+    try {
+      msg = JSON.parse(String(raw)) as ClientToServerMessage;
+    } catch {
+      return;
+    }
+
+    if (msg.type === 'ping_rtt') {
+      send(ws, { type: 'pong_rtt', t: msg.t });
+      return;
+    }
+
+    if (msg.type === 'create_party') {
+      removeClientFromParty(client);
+      const code = randomPartyCode();
+      const safeName = msg.name.trim().replace(/\s+/g, ' ').slice(0, 20) || 'Player';
+      const member: PartyMember = {
+        id: client.id,
+        name: safeName,
+        side: 'A',
+        ready: true,
+        isHost: true,
+        loadout: sanitizeLoadout(msg.loadout, safeName),
+      };
+      const room: PartyRoom = {
+        code,
+        format: msg.format,
+        hostId: client.id,
+        fillWithAI: true,
+        aiDifficulty: 'national',
+        members: new Map([[client.id, member]]),
+        engine: null,
+        loopHandle: null,
+      };
+      parties.set(code, room);
+      client.partyCode = code;
+      broadcastParty(room);
+      return;
+    }
+
+    if (msg.type === 'join_party') {
+      const code = msg.code.trim().toUpperCase();
+      const room = parties.get(code);
+      if (!room) {
+        send(ws, { type: 'error', message: `Party "${code}" not found.` });
+        return;
+      }
+      if (room.engine) {
+        send(ws, { type: 'error', message: 'Match already in progress in that party.' });
+        return;
+      }
+      const maxTotal = room.format === '1v1' ? 2 : 4;
+      if (room.members.size >= maxTotal) {
+        send(ws, { type: 'error', message: `Party is full for ${room.format}.` });
+        return;
+      }
+      removeClientFromParty(client);
+
+      const countA = Array.from(room.members.values()).filter((m) => m.side === 'A').length;
+      const countB = Array.from(room.members.values()).filter((m) => m.side === 'B').length;
+      const assignedSide: TeamSide = countB <= countA ? 'B' : 'A';
+      const safeName = msg.name.trim().replace(/\s+/g, ' ').slice(0, 20) || 'Player';
+
+      room.members.set(client.id, {
+        id: client.id,
+        name: safeName,
+        side: assignedSide,
+        ready: false,
+        isHost: false,
+        loadout: sanitizeLoadout(msg.loadout, safeName),
+      });
+      client.partyCode = code;
+      broadcastParty(room);
+      return;
+    }
+
+    if (msg.type === 'leave_party') {
+      removeClientFromParty(client);
+      send(ws, { type: 'party_left' });
+      return;
+    }
+
+    const room = client.partyCode ? parties.get(client.partyCode) : null;
+    if (!room) return;
+    const member = room.members.get(client.id);
+    if (!member) return;
+
+    if (msg.type === 'set_team') {
+      member.side = msg.side;
+      broadcastParty(room);
+    } else if (msg.type === 'set_format' && room.hostId === client.id) {
+      room.format = msg.format;
+      broadcastParty(room);
+    } else if (msg.type === 'set_fill_ai' && room.hostId === client.id) {
+      room.fillWithAI = msg.fillWithAI;
+      room.aiDifficulty = msg.difficulty;
+      broadcastParty(room);
+    } else if (msg.type === 'set_ready') {
+      member.ready = msg.ready;
+      broadcastParty(room);
+    } else if (msg.type === 'update_loadout') {
+      member.loadout = sanitizeLoadout(msg.loadout, member.name);
+      member.name = member.loadout.displayName;
+      broadcastParty(room);
+    } else if (msg.type === 'start_match' && room.hostId === client.id) {
+      const err = startRoomMatch(room);
+      if (err) {
+        send(ws, { type: 'error', message: err });
+      }
+    } else if (msg.type === 'return_to_lobby' && room.hostId === client.id) {
+      stopRoomMatch(room);
+      for (const m of room.members.keys()) {
+        const c = clients.get(m);
+        if (c) send(c.ws, { type: 'match_ended', reason: 'Host returned party to lobby' });
+      }
+      broadcastParty(room);
+    } else if (msg.type === 'player_input' && room.engine) {
+      // Authoritative fairness: prevent clients from forging arbitrary shotCharge values;
+      // server accumulates charge purely from chargingShot hold ticks at 60Hz!
+      room.engine.setPlayerInput(client.id, {
+        ...msg.input,
+        shotCharge: 0.45,
+      });
+    }
+  });
+
+  ws.on('close', () => {
+    removeClientFromParty(client);
+    clients.delete(clientId);
+  });
+});
+
+// Only start listening & heartbeat when launched as a server process (safe to import sanitizeLoadout in tests)
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Keep idle WebSocket connections alive across cloud proxies / Cloudflare tunnels & prune dropped peers
+  setInterval(() => {
+    for (const client of clients.values()) {
+      if (!client.isAlive) {
+        client.ws.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.ping();
+      }
+    }
+  }, 25000).unref();
+
+  server.listen(PORT, () => {
+    console.log(`[Badminton GO Server] listening on http://localhost:${PORT} (ws://localhost:${PORT}/ws)`);
+  });
+}

@@ -1,0 +1,45 @@
+{
+  "secret": "56933852284cebed696be354389beb6dd9cf1df410e857486ed0f8b6b791e9d0",
+  "accounts": [
+    {
+      "id": "usr-68d26130-34a2-442d-aada-dcbcd1c973f9",
+      "username": "Ginting 3652",
+      "usernameKey": "ginting 3652",
+      "email": "ginting1797521673652@test.com",
+      "countryCode": "IDN",
+      "passwordHash": "fe448dd2ed8da67009093823e99475c1:753a634dc640183f4646e3e532c8be81412361fe7f64361a95ddfe20ab6d5109207cd36a63be26ea5d26d25eac327678be927762997a997345d16fbac0f1aac1",
+      "loadout": {
+        "displayName": "Ginting 3652",
+        "countryCode": "IDN",
+        "skinTone": "#e0a984",
+        "hairColor": "#18181b",
+        "hairStyle": "short",
+        "jerseyColor": "#1d4ed8",
+        "shortsColor": "#0f172a",
+        "shoeColor": "#f8fafc",
+        "racketId": "aero-club"
+      },
+      "createdAt": "2026-12-17T15:34:37.956Z"
+    },
+    {
+      "id": "usr-94caf48d-4378-497f-8849-9dc68367a39b",
+      "username": "Nic Chan",
+      "usernameKey": "nic chan",
+      "email": "nicholaschandra0212@gmail.com",
+      "countryCode": "IDN",
+      "passwordHash": "152389c2ccc88a890e04dea6f5ef17f3:bcb7b650411a9b353b766bbe67ed6d43021adde5049571e8f867a5e97c7710db4327aafc2b6f6f83a41a9b62a7177147bbbb14ac5f81aee65156843d1385027f",
+      "loadout": {
+        "displayName": "Nic Chan",
+        "countryCode": "IDN",
+        "skinTone": "#f5d0b5",
+        "hairColor": "#18181b",
+        "hairStyle": "short",
+        "jerseyColor": "#18181b",
+        "shortsColor": "#09090b",
+        "shoeColor": "#f59e0b",
+        "racketId": "voltric-pro"
+      },
+      "createdAt": "2026-12-18T15:28:48.405Z"
+    }
+  ]
+}

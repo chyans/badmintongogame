@@ -1,0 +1,1011 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { AuthStore } from '../server/authStore.ts';
+import { sanitizeLoadout } from '../server/index.ts';
+import { COUNTRIES, renderCountryFlagSvg } from '../shared/countries.ts';
+import { buildScoreboardViewModel } from '../shared/scoreboard.ts';
+import { isIncomingOpponentShuttle } from '../src/engine/ShuttleRenderer.ts';
+import { BadmintonMatchEngine } from '../shared/matchEngine.ts';
+import { computeAIInput } from '../shared/ai.ts';
+import { netHeightAtX, stepShuttlePhysics } from '../shared/physics.ts';
+import {
+  awardRallyPoint,
+  createInitialScoreState,
+  getServiceTargetBounds,
+  isPointInBounds,
+} from '../shared/rules.ts';
+import { canShotReachShuttleSide, computeShotPlan, getShuttleLocalCoords } from '../shared/shots.ts';
+import type { CharacterLoadout, ShuttleSimState } from '../shared/types.ts';
+
+const dummyLoadout: CharacterLoadout = {
+  displayName: 'Test',
+  skinTone: '#e0a984',
+  hairColor: '#18181b',
+  hairStyle: 'short',
+  jerseyColor: '#1d4ed8',
+  shortsColor: '#0f172a',
+  shoeColor: '#f8fafc',
+  racketId: 'aero-club',
+};
+
+// 1. Shuttlecock terminal velocity & aerodynamic drag test
+{
+  const s: ShuttleSimState = {
+    pos: { x: 0, y: 20, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    dir: { x: 0, y: -1, z: 0 },
+    active: true,
+    inPlay: true,
+    waitingForServe: false,
+    isServeShot: false,
+    timeSinceHit: 1,
+    tumbleSpin: 0,
+    lastHitBy: null,
+    lastHitSide: null,
+    lastShotType: null,
+    lastHitSpeedKmh: 0,
+    clippedNet: false,
+  };
+  for (let i = 0; i < 120; i++) {
+    stepShuttlePhysics(s, 1 / 60);
+  }
+  const speed = Math.abs(s.vel.y);
+  assert.ok(speed > 7.0 && speed < 8.0, `Expected terminal velocity ~7.5 m/s, got ${speed}`);
+}
+
+// 2. Smash rapid deceleration ("aerodynamic wall")
+{
+  const smash: ShuttleSimState = {
+    pos: { x: 0, y: 2.5, z: -4.2 },
+    vel: { x: 0, y: -6.5, z: 68 },
+    dir: { x: 0, y: 0, z: 1 },
+    active: true,
+    inPlay: true,
+    waitingForServe: false,
+    isServeShot: false,
+    timeSinceHit: 0,
+    tumbleSpin: 0,
+    lastHitBy: 'p1',
+    lastHitSide: 'A',
+    lastShotType: 'smash',
+    lastHitSpeedKmh: 245,
+    clippedNet: false,
+  };
+  for (let i = 0; i < 18; i++) {
+    stepShuttlePhysics(smash, 1 / 60); // 0.3s
+  }
+  const speedAfter = Math.hypot(smash.vel.x, smash.vel.y, smash.vel.z);
+  assert.ok(speedAfter < 30, `Smash should decelerate sharply below 30 m/s in 0.3s, got ${speedAfter}`);
+}
+
+// 3. Net height sag accuracy
+{
+  assert.equal(netHeightAtX(0), 1.524);
+  assert.ok(Math.abs(netHeightAtX(3.05) - 1.55) < 1e-6);
+}
+
+// 4. BWF diagonal service box & doubles long service line
+{
+  const singlesRight = getServiceTargetBounds('A', 'right', '1v1');
+  // A serves from right (-X) to B's right (+X)
+  assert.ok(isPointInBounds({ x: 1.2, y: 0, z: 6.4 }, singlesRight), 'Singles serve can land at 6.4m');
+  assert.ok(!isPointInBounds({ x: -1.2, y: 0, z: 4.0 }, singlesRight), 'Wrong diagonal half must be out');
+  assert.ok(!isPointInBounds({ x: 1.2, y: 0, z: 1.8 }, singlesRight), 'Short of 1.98m must be fault');
+
+  const doublesRight = getServiceTargetBounds('A', 'right', '2v2');
+  assert.ok(!isPointInBounds({ x: 1.2, y: 0, z: 6.4 }, doublesRight), 'Doubles serve beyond 5.94m must be out');
+  assert.ok(isPointInBounds({ x: 2.8, y: 0, z: 4.0 }, doublesRight), 'Doubles serve can use wide alley');
+}
+
+// 5. BWF 21-point deuce-to-30 & doubles rotation rules
+{
+  const score = createInitialScoreState(['a1', 'a2'], ['b1', 'b2']);
+  score.pointsA = 19;
+  score.pointsB = 20;
+  score.servingSide = 'B';
+  // A wins serve back -> 20-20 deuce (game continues, A does NOT swap boxes)
+  let out = awardRallyPoint(score, 'A', '2v2', ['a1', 'a2'], ['b1', 'b2']);
+  assert.equal(out.gameWonBy, null);
+  assert.equal(score.pointsA, 20);
+  // A served? No, B had 20 and A won serve back -> no box swap for A!
+  assert.equal(score.doublesRightPlayerA, 'a1');
+  assert.equal(score.serviceBox, 'right');
+
+  // Now A holds serve and scores -> A swaps box!
+  out = awardRallyPoint(score, 'A', '2v2', ['a1', 'a2'], ['b1', 'b2']);
+  assert.equal(score.pointsA, 21);
+  assert.equal(out.gameWonBy, null, '21-20 is not a 2-point lead');
+  assert.equal(score.doublesRightPlayerA, 'a2', 'Serving team swaps boxes when scoring on serve');
+  assert.equal(score.serviceBox, 'left');
+
+  // 29-29 -> 30 wins!
+  score.pointsA = 29;
+  score.pointsB = 29;
+  out = awardRallyPoint(score, 'B', '2v2', ['a1', 'a2'], ['b1', 'b2']);
+  assert.equal(out.gameWonBy, 'B', '30th point wins at 29-29');
+}
+
+// 6. Ballistic shot solver clears net & stays sane
+{
+  const engine = new BadmintonMatchEngine('1v1', [
+    { id: 'a1', name: 'A1', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'B1', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const pA = engine.players[0];
+  const plan = computeShotPlan(pA, { x: -0.5, y: 1.04, z: -2.8 }, 'serve_low', 1.1, 2.3, 0.5, true, '1v1', 'right');
+  assert.equal(plan.resolvedType, 'serve_low');
+  assert.ok(plan.velocity.z > 0 && plan.velocity.y > 0);
+}
+
+// 7. AI vs AI 1v1 scoring & 2v2 simulation stability check
+{
+  const singles = new BadmintonMatchEngine('1v1', [
+    { id: 'a1', name: 'A1', side: 'A', slotIndex: 0, isAI: true, difficulty: 'club', loadout: dummyLoadout },
+    { id: 'b1', name: 'B1', side: 'B', slotIndex: 0, isAI: true, difficulty: 'world_tour', loadout: dummyLoadout },
+  ]);
+  for (let i = 0; i < 60 * 30; i++) {
+    singles.step(1 / 60);
+  }
+  const sSnap = singles.getSnapshot();
+  assert.ok(sSnap.score.pointsA + sSnap.score.pointsB >= 1, 'AI 1v1 should score points over 30s');
+
+  const doubles = new BadmintonMatchEngine('2v2', [
+    { id: 'a1', name: 'A1', side: 'A', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'a2', name: 'A2', side: 'A', slotIndex: 1, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'B1', side: 'B', slotIndex: 0, isAI: true, difficulty: 'world_tour', loadout: dummyLoadout },
+    { id: 'b2', name: 'B2', side: 'B', slotIndex: 1, isAI: true, difficulty: 'world_tour', loadout: dummyLoadout },
+  ]);
+  for (let i = 0; i < 60 * 20; i++) {
+    doubles.step(1 / 60);
+  }
+  const dSnap = doubles.getSnapshot();
+  assert.ok(!Number.isNaN(dSnap.shuttle.pos.x) && !Number.isNaN(dSnap.shuttle.pos.y));
+  assert.ok(dSnap.shuttle.lastHitBy !== null, 'AI 2v2 rally should execute valid shots');
+}
+
+// 8. Drop-down dive mechanic triggers burst, animState='dive', and directly nets the shuttle
+{
+  const engine = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  engine.phase = 'rally';
+  engine.shuttle.active = true;
+  engine.shuttle.inPlay = true;
+  engine.shuttle.waitingForServe = false;
+  engine.shuttle.pos = { x: -1.9, y: 0.48, z: -2.2 };
+  engine.shuttle.vel = { x: 0, y: -1.2, z: -0.5 };
+  engine.shuttle.lastHitSide = 'B';
+  engine.setPlayerInput('h1', {
+    moveX: 0,
+    moveZ: 0,
+    aimX: 0.5,
+    aimZ: 1.0,
+    sprint: false,
+    splitStep: false,
+    lunge: false,
+    dive: true,
+    jump: false,
+    shotRequest: null,
+    shotCharge: 0,
+    seq: 1,
+  });
+  engine.step(1 / 60);
+  const p = engine.players[0];
+  assert.ok(p.diveTimer > 0, 'Dive timer should activate');
+  assert.ok(Math.hypot(p.vel.x, p.vel.z) > 7.5, 'Dive should launch burst velocity toward shuttle');
+  // Step a few frames so dive reaches and automatically nets the shuttle
+  for (let i = 0; i < 12; i++) {
+    engine.step(1 / 60);
+  }
+  assert.equal(engine.shuttle.lastHitBy, 'h1', 'Dive should automatically hit the shuttle');
+  assert.equal(engine.shuttle.lastShotType, 'net', 'Dive should directly execute a net shot');
+  assert.ok(engine.shuttle.vel.z > 0, 'Dived net shot should travel forward across the net');
+  assert.ok(p.fatigueTimer > 1.5, 'Diving should trigger a real post-dive fatigue duration');
+  assert.ok(p.stamina <= 91, `Diving should burn stamina (cost ~10), got ${p.stamina.toFixed(1)}`);
+
+  // Step past dive duration so player gets up off the court into post-dive fatigue
+  for (let i = 0; i < 45; i++) {
+    engine.setPlayerInput('h1', {
+      moveX: 1,
+      moveZ: 0,
+      aimX: 0,
+      aimZ: 4,
+      sprint: true,
+      splitStep: false,
+      lunge: false,
+      dive: true,
+      jump: true,
+      shotRequest: null,
+      shotCharge: 0,
+      seq: i + 2,
+    });
+    engine.step(1 / 60);
+  }
+  assert.equal(p.diveTimer, 0, 'Dive animation should complete after DIVE_DURATION');
+  assert.ok(p.fatigueTimer > 1.0, 'Player should remain fatigued for a while after getting up');
+  assert.equal(p.grounded, true, 'Heavy post-dive fatigue should prevent immediate jumping');
+  const fatiguedSpd = Math.hypot(p.vel.x, p.vel.z);
+  assert.ok(fatiguedSpd < 5.0, `Post-dive fatigued speed should be noticeably slowed, got ${fatiguedSpd.toFixed(2)}`);
+}
+
+// 9. Camera-pitch controlled Drop Shot: default is tight & low, too low hits net, higher clears higher
+{
+  const engine = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const p = engine.players[0];
+  const contact = { x: 0, y: 2.2, z: -4.4 };
+
+  const traceDrop = (pitch: number) => {
+    const plan = computeShotPlan(p, contact, 'drop', 0, 1.5, 0.5, false, '1v1', undefined, pitch);
+    const sim: ShuttleSimState = {
+      pos: { ...contact },
+      vel: { ...plan.velocity },
+      dir: { x: 0, y: 0, z: 1 },
+      active: true,
+      inPlay: true,
+      waitingForServe: false,
+      isServeShot: false,
+      timeSinceHit: 0,
+      tumbleSpin: plan.tumbleSpin,
+      lastHitBy: 'h1',
+      lastHitSide: 'A',
+      lastShotType: 'drop',
+      lastHitSpeedKmh: plan.speedKmh,
+      clippedNet: false,
+    };
+    let hitNet = false;
+    let netCrossY = 0;
+    for (let i = 0; i < 180 && sim.active; i++) {
+      const prevZ = sim.pos.z;
+      const out = stepShuttlePhysics(sim, 1 / 60);
+      if (out.hitNetSolid) hitNet = true;
+      if (prevZ < 0 && sim.pos.z >= 0) netCrossY = sim.pos.y;
+    }
+    return { hitNet, netCrossY, landZ: sim.pos.z };
+  };
+
+  const neutral = traceDrop(-0.31);
+  const tooLow = traceDrop(-0.72);
+  const aimedHigh = traceDrop(0.08);
+
+  assert.equal(neutral.hitNet, false, 'Neutral pitch drop should clear the net');
+  assert.ok(neutral.netCrossY < 2.15, `Neutral drop should skim low over net, got ${neutral.netCrossY.toFixed(2)}m`);
+  assert.ok(neutral.landZ > 0.6 && neutral.landZ < 2.2, `Neutral drop should land in forecourt, got z=${neutral.landZ.toFixed(2)}`);
+  assert.equal(tooLow.hitNet, true, 'Aiming camera too low on drop shot must hit the net');
+  assert.ok(aimedHigh.netCrossY > neutral.netCrossY + 0.3, 'Aiming camera higher should produce higher net clearance');
+}
+
+// 10. Net shot reliability across close/low, mid/waist, and deeper diving net contacts
+{
+  const engine = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const p = engine.players[0];
+  const cases = [
+    { label: 'very close low scoop', pos: { x: 0.4, y: 0.62, z: -0.65 } },
+    { label: 'forecourt waist net', pos: { x: -0.6, y: 1.05, z: -1.15 } },
+    { label: 'forecourt high tap', pos: { x: 0.2, y: 1.48, z: -1.4 } },
+    { label: 'midcourt dive net', pos: { x: -1.2, y: 0.55, z: -2.6 } },
+  ];
+  for (const tc of cases) {
+    const plan = computeShotPlan(p, tc.pos, 'net', 0.2, 0.85, 0.4, false, '1v1', undefined, -0.31);
+    const sim: ShuttleSimState = {
+      pos: { ...tc.pos },
+      vel: { ...plan.velocity },
+      dir: { x: 0, y: 0, z: 1 },
+      active: true,
+      inPlay: true,
+      waitingForServe: false,
+      isServeShot: false,
+      timeSinceHit: 0,
+      tumbleSpin: plan.tumbleSpin,
+      lastHitBy: 'h1',
+      lastHitSide: 'A',
+      lastShotType: 'net',
+      lastHitSpeedKmh: plan.speedKmh,
+      clippedNet: false,
+    };
+    let hitNet = false;
+    for (let i = 0; i < 180 && sim.active; i++) {
+      const out = stepShuttlePhysics(sim, 1 / 60);
+      if (out.hitNetSolid) hitNet = true;
+    }
+    assert.equal(hitNet, false, `Net shot (${tc.label}) should clear the net cleanly`);
+    assert.ok(sim.pos.z > 0.2 && sim.pos.z < 2.2, `Net shot (${tc.label}) should drop tight in forecourt, got z=${sim.pos.z.toFixed(2)}`);
+  }
+}
+
+// 11. Dedicated backhand stroke triggers swing_backhand & clears net reliably
+{
+  const engine = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const p = engine.players[0];
+  const bhCases = [
+    { label: 'rear backhand clear', pos: { x: 1.4, y: 1.85, z: -5.0 } },
+    { label: 'midcourt backhand drive', pos: { x: 1.1, y: 1.75, z: -3.2 } },
+    { label: 'forecourt low backhand lift', pos: { x: 0.9, y: 0.95, z: -1.6 } },
+  ];
+  for (const tc of bhCases) {
+    const plan = computeShotPlan(p, tc.pos, 'backhand', -0.8, 4.5, 0.5, false, '1v1', undefined, -0.31);
+    assert.equal(plan.resolvedType, 'backhand', `Backhand (${tc.label}) should resolve as backhand`);
+    assert.equal(plan.swingKind, 'swing_backhand', `Backhand (${tc.label}) must trigger swing_backhand`);
+    const sim: ShuttleSimState = {
+      pos: { ...tc.pos },
+      vel: { ...plan.velocity },
+      dir: { x: 0, y: 0, z: 1 },
+      active: true,
+      inPlay: true,
+      waitingForServe: false,
+      isServeShot: false,
+      timeSinceHit: 0,
+      tumbleSpin: plan.tumbleSpin,
+      lastHitBy: 'h1',
+      lastHitSide: 'A',
+      lastShotType: 'backhand',
+      lastHitSpeedKmh: plan.speedKmh,
+      clippedNet: false,
+    };
+    let hitNet = false;
+    for (let i = 0; i < 200 && sim.active; i++) {
+      const out = stepShuttlePhysics(sim, 1 / 60);
+      if (out.hitNetSolid) hitNet = true;
+    }
+    assert.equal(hitNet, false, `Backhand (${tc.label}) should clear net cleanly`);
+    assert.ok(sim.pos.z > 2.0, `Backhand (${tc.label}) should land deep in opponent court, got z=${sim.pos.z.toFixed(2)}`);
+  }
+}
+
+// 12. Side-accurate hitting: backhand (LEFT side) MUST NOT hit a shuttle on player's RIGHT side!
+{
+  // Team A faces +Z (facingYaw = 0): right side is -X (localRight > 0), left side is +X (localRight < 0)
+  const rightCoords = getShuttleLocalCoords({ x: 0, y: 0, z: -3 }, 0, { x: -0.75, y: 1.6, z: -2.6 });
+  assert.ok(rightCoords.localRight > 0.7, 'Shuttle at -X for Side A must be on player RIGHT side');
+  assert.equal(
+    canShotReachShuttleSide('backhand', rightCoords.localRight, rightCoords.localFwd, 1.6),
+    false,
+    'Backhand MUST NOT reach a shuttle on player RIGHT side'
+  );
+
+  const leftCoords = getShuttleLocalCoords({ x: 0, y: 0, z: -3 }, 0, { x: 0.75, y: 1.6, z: -2.6 });
+  assert.ok(leftCoords.localRight < -0.7, 'Shuttle at +X for Side A must be on player LEFT side');
+  assert.equal(
+    canShotReachShuttleSide('backhand', leftCoords.localRight, leftCoords.localFwd, 1.6),
+    true,
+    'Backhand MUST reach a shuttle on player LEFT side'
+  );
+
+  // Full engine integration: shuttle on RIGHT side + backhand input => WHIFF (no hit!)
+  const engWhiff = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  engWhiff.phase = 'rally';
+  engWhiff.players[0].pos = { x: 0, y: 0, z: -3.2 };
+  engWhiff.players[0].facingYaw = 0;
+  engWhiff.shuttle.active = true;
+  engWhiff.shuttle.inPlay = true;
+  engWhiff.shuttle.waitingForServe = false;
+  engWhiff.shuttle.lastHitBy = 'b1';
+  engWhiff.shuttle.lastHitSide = 'B';
+  engWhiff.shuttle.pos = { x: -0.75, y: 1.55, z: -2.9 }; // RIGHT side of player A!
+  engWhiff.shuttle.vel = { x: 0, y: -0.5, z: -2.0 };
+  engWhiff.setPlayerInput('h1', {
+    moveX: 0,
+    moveZ: 0,
+    aimX: 0,
+    aimZ: 4,
+    sprint: false,
+    splitStep: false,
+    lunge: false,
+    dive: false,
+    jump: false,
+    shotRequest: 'backhand',
+    shotCharge: 0.5,
+    lookYaw: 0,
+    lookPitch: -0.25,
+    seq: 1,
+  });
+  engWhiff.step(1 / 60);
+  assert.equal(engWhiff.shuttle.lastHitBy, 'b1', 'Backhand on RIGHT-side shuttle MUST NOT register a hit');
+  assert.equal(engWhiff.players[0].swingKind, 'swing_backhand', 'Wrong-side backhand should still play visual whiff swing');
+
+  // Full engine integration: shuttle on LEFT side + backhand input => CLEAN HIT!
+  const engHit = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  engHit.phase = 'rally';
+  engHit.players[0].pos = { x: 0, y: 0, z: -3.2 };
+  engHit.players[0].facingYaw = 0;
+  engHit.shuttle.active = true;
+  engHit.shuttle.inPlay = true;
+  engHit.shuttle.waitingForServe = false;
+  engHit.shuttle.lastHitBy = 'b1';
+  engHit.shuttle.lastHitSide = 'B';
+  engHit.shuttle.pos = { x: 0.75, y: 1.55, z: -2.9 }; // LEFT side of player A!
+  engHit.shuttle.vel = { x: 0, y: -0.5, z: -2.0 };
+  engHit.setPlayerInput('h1', {
+    moveX: 0,
+    moveZ: 0,
+    aimX: 0,
+    aimZ: 4,
+    sprint: false,
+    splitStep: false,
+    lunge: false,
+    dive: false,
+    jump: false,
+    shotRequest: 'backhand',
+    shotCharge: 0.5,
+    lookYaw: 0,
+    lookPitch: -0.25,
+    seq: 1,
+  });
+  engHit.step(1 / 60);
+  assert.equal(engHit.shuttle.lastHitBy, 'h1', 'Backhand on LEFT-side shuttle MUST hit cleanly');
+  assert.equal(engHit.players[0].swingKind, 'swing_backhand', 'Left-side backhand must trigger swing_backhand');
+}
+
+// 13. Account AuthStore (Unique Username with Spaces, Email, Country Flags, Salted Hash)
+{
+  const tmpDb = path.join(os.tmpdir(), `apex-auth-test-${Date.now()}.json`);
+  const store = new AuthStore(tmpDb);
+
+  const avail1 = store.checkUsernameAvailability('Lee Chong   Wei');
+  assert.equal(avail1.available, true);
+  assert.equal(avail1.clean, 'Lee Chong Wei');
+
+  const su1 = store.signUp({
+    username: 'Lee Chong Wei',
+    email: 'lcw@example.com',
+    password: 'secret123',
+    countryCode: 'MAS',
+  });
+  assert.equal(su1.ok, true);
+  if (su1.ok) {
+    assert.equal(su1.user.username, 'Lee Chong Wei');
+    assert.equal(su1.user.countryCode, 'MAS');
+    assert.equal(su1.user.loadout.countryCode, 'MAS');
+    assert.equal(su1.user.loadout.displayName, 'Lee Chong Wei');
+    const verified = store.verifyToken(su1.token);
+    assert.equal(verified?.id, su1.user.id);
+  }
+
+  // Duplicate username (case-insensitive + collapsed spaces) MUST be rejected
+  const dupUser = store.signUp({
+    username: '  lee   chong wei ',
+    email: 'other@example.com',
+    password: 'secret123',
+    countryCode: 'IDN',
+  });
+  assert.equal(dupUser.ok, false);
+  if (!dupUser.ok) assert.equal(dupUser.status, 409);
+
+  // Duplicate email MUST be rejected
+  const dupEmail = store.signUp({
+    username: 'Taufik Hidayat',
+    email: 'LCW@example.com',
+    password: 'secret123',
+    countryCode: 'IDN',
+  });
+  assert.equal(dupEmail.ok, false);
+  if (!dupEmail.ok) assert.equal(dupEmail.status, 409);
+
+  // Sign in by username with spaces OR email
+  const siByName = store.signIn({ identifier: 'lee chong wei', password: 'secret123' });
+  assert.equal(siByName.ok, true);
+  const siByEmail = store.signIn({ identifier: 'lcw@example.com', password: 'secret123' });
+  assert.equal(siByEmail.ok, true);
+  const siBadPw = store.signIn({ identifier: 'lcw@example.com', password: 'wrong' });
+  assert.equal(siBadPw.ok, false);
+
+  assert.ok(COUNTRIES.length >= 30, 'Expected full international country catalog');
+  assert.ok(renderCountryFlagSvg('MAS').includes('<svg'), 'Expected SVG flag output');
+
+  try {
+    fs.unlinkSync(tmpDb);
+  } catch {
+    // ignore cleanup issues
+  }
+}
+
+// 14. Opponent-only Shuttlecock Trail rule
+{
+  const flyingShuttle = {
+    active: true,
+    inPlay: true,
+    lastHitSide: 'B' as const,
+    vel: { x: 0, y: 2, z: -18 },
+  };
+  assert.equal(
+    isIncomingOpponentShuttle(flyingShuttle, 'A'),
+    true,
+    'Opponent shot flying toward Team A should show shuttle trail'
+  );
+  assert.equal(
+    isIncomingOpponentShuttle(flyingShuttle, 'B'),
+    false,
+    'Player on Team B should NOT see trail on their own shot'
+  );
+  assert.equal(
+    isIncomingOpponentShuttle({ ...flyingShuttle, lastHitSide: 'A' }, 'A'),
+    false,
+    'Player on Team A should NOT see trail on their own shot'
+  );
+  assert.equal(
+    isIncomingOpponentShuttle({ ...flyingShuttle, vel: { x: 0, y: 1, z: -6.5 } }, 'A'),
+    true,
+    'Slow incoming opponent drop/clear should still show subtle trail'
+  );
+  assert.equal(
+    isIncomingOpponentShuttle(flyingShuttle, null),
+    false,
+    'Menu preview (viewerSide=null) should not show trail'
+  );
+}
+
+// 15. National & World Tour AI Back-Court Accuracy (No frequent back-court overshoots on clears/drives/smashes)
+{
+  const mkAI = (id: string, side: 'A' | 'B', diff: 'national' | 'world_tour') => ({
+    id,
+    name: id,
+    side,
+    slotIndex: 0,
+    isAI: true,
+    difficulty: diff,
+    loadout: {
+      ...dummyLoadout,
+      displayName: id,
+    },
+  });
+  for (const diff of ['national', 'world_tour'] as const) {
+    const eng = new BadmintonMatchEngine('1v1', [
+      mkAI('a1', 'A', 'world_tour'),
+      mkAI('b1', 'B', diff),
+    ]);
+    let prevEvId = -1;
+    let backOuts = 0;
+    let hitsB = 0;
+    let lastHitStep = -1;
+    for (let s = 0; s < 60 * 120; s++) {
+      for (const p of eng.players) {
+        eng.setPlayerInput(
+          p.id,
+          computeAIInput(p, eng.players, eng.shuttle, eng.phase, eng.score, '1v1', s / 60)
+        );
+      }
+      eng.step(1 / 60);
+      if (eng.shuttle.lastHitSide === 'B' && eng.shuttle.timeSinceHit < 0.02 && s !== lastHitStep) {
+        hitsB++;
+        lastHitStep = s;
+      }
+      if (eng.lastEvent && eng.lastEvent.id !== prevEvId) {
+        prevEvId = eng.lastEvent.id;
+        if (
+          eng.lastEvent.type === 'out' &&
+          eng.shuttle.lastHitSide === 'B' &&
+          Math.abs(eng.shuttle.pos.z) > 6.7
+        ) {
+          backOuts++;
+        }
+      }
+      if (eng.phase === 'match_over') break;
+    }
+    assert.ok(hitsB >= 40, `Expected active AI hits in ${diff}, got ${hitsB}`);
+    assert.ok(
+      backOuts <= 1,
+      `Expected <=1 back-court out in 120s for ${diff} AI, got ${backOuts} out of ${hitsB} hits`
+    );
+  }
+}
+
+// 16. Stricter non-net strike reach & overhead height vs forgiving net play
+{
+  const mkHitEngine = (shuttlePos: { x: number; y: number; z: number }, shot: any, grounded = true, playerY = 0) => {
+    const eng = new BadmintonMatchEngine('1v1', [
+      { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+      { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+    ]);
+    eng.phase = 'rally';
+    eng.players[0].pos = { x: 0, y: playerY, z: -2.0 };
+    eng.players[0].facingYaw = 0;
+    eng.players[0].grounded = grounded;
+    eng.shuttle.active = true;
+    eng.shuttle.inPlay = true;
+    eng.shuttle.waitingForServe = false;
+    eng.shuttle.lastHitBy = 'b1';
+    eng.shuttle.lastHitSide = 'B';
+    eng.shuttle.pos = { ...shuttlePos };
+    eng.shuttle.vel = { x: 0, y: -0.2, z: -0.5 };
+    eng.setPlayerInput('h1', {
+      moveX: 0, moveZ: 0, aimX: 0, aimZ: 4, sprint: false, splitStep: false, lunge: false,
+      dive: false, jump: false, shotRequest: shot, shotCharge: 0.6, lookYaw: 0, lookPitch: -0.3, seq: 1,
+    });
+    eng.step(1 / 60);
+    return eng.shuttle.lastHitBy === 'h1';
+  };
+
+  // At 1.42m horizontal distance: non-net shots (smash/drive/clear/drop/backhand) miss, while netting still connects!
+  for (const s of ['smash', 'drive', 'clear', 'drop'] as const) {
+    assert.equal(mkHitEngine({ x: -1.42, y: 1.85, z: -2.0 }, s), false, `${s} at 1.42m should miss (less forgiving)`);
+  }
+  assert.equal(mkHitEngine({ x: 1.42, y: 1.75, z: -2.0 }, 'backhand'), false, 'backhand at 1.42m should miss');
+  assert.equal(mkHitEngine({ x: -1.42, y: 1.45, z: -1.35 }, 'net'), true, 'netting at 1.42m should remain forgiving');
+
+  // High balls from above (> 2.74m): flat-footed standing smash/clear misses, jumping reaches cleanly!
+  assert.equal(mkHitEngine({ x: -0.15, y: 2.95, z: -1.8 }, 'smash', true, 0), false, 'standing smash on 2.95m overhead ball should miss');
+  assert.equal(mkHitEngine({ x: -0.15, y: 2.95, z: -1.8 }, 'smash', false, 0.55), true, 'jump smash on 2.95m overhead ball should connect');
+}
+
+// 17. Near-net steep smash kill on high bad return stays steep, fast, and IN bounds
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const h = eng.players[0];
+  for (const [cz, cy, chg] of [
+    [-0.75, 2.22, 0.72],
+    [-1.15, 2.15, 0.92],
+    [-1.65, 2.30, 0.76],
+  ]) {
+    const contact = { x: -0.2, y: cy, z: cz };
+    const plan = computeShotPlan(h, contact, 'smash', 0.3, 5.5, chg, false, '1v1');
+    assert.ok(plan.speedKmh >= 135, `Near-net smash should stay fast (>=135 km/h), got ${plan.speedKmh} km/h`);
+    assert.ok(plan.velocity.y < -8.0, `Near-net smash must angle steeply downward (vy=${plan.velocity.y.toFixed(2)})`);
+    const sim: ShuttleSimState = {
+      pos: { ...contact }, vel: { ...plan.velocity }, dir: { ...plan.velocity },
+      active: true, inPlay: true, waitingForServe: false, isServeShot: false,
+      timeSinceHit: 0, tumbleSpin: 0, lastHitBy: 'h1', lastHitSide: 'A',
+      lastShotType: 'smash', lastHitSpeedKmh: plan.speedKmh, clippedNet: false,
+    };
+    let hitNet = false;
+    for (let f = 0; f < 180 && sim.active; f++) {
+      const out = stepShuttlePhysics(sim, 1 / 60);
+      if (out.hitNetSolid) hitNet = true;
+    }
+    assert.equal(hitNet, false, `Near-net kill (${cz}, ${cy}) must clear the net`);
+    assert.ok(sim.pos.z > 1.0 && sim.pos.z <= 5.8, `Near-net steep smash must land IN near/mid court (z=${sim.pos.z.toFixed(2)})`);
+  }
+}
+
+// 18. Full-power drives/lobs/forehands/backhands from back court stay IN bounds; from mid/front court go OUT
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const h = eng.players[0];
+  const traceShot = (contact: { x: number; y: number; z: number }, shot: 'drive' | 'clear' | 'lift' | 'forehand' | 'backhand') => {
+    const plan = computeShotPlan(h, contact, shot, 0, 6.2, 1.0, false, '1v1');
+    const sim: ShuttleSimState = {
+      pos: { ...contact }, vel: { ...plan.velocity }, dir: { ...plan.velocity },
+      active: true, inPlay: true, waitingForServe: false, isServeShot: false,
+      timeSinceHit: 0, tumbleSpin: plan.tumbleSpin, lastHitBy: 'h1', lastHitSide: 'A',
+      lastShotType: shot, lastHitSpeedKmh: plan.speedKmh, clippedNet: false,
+    };
+    let hitNet = false;
+    for (let f = 0; f < 220 && sim.active; f++) {
+      const out = stepShuttlePhysics(sim, 1 / 60);
+      if (out.hitNetSolid) hitNet = true;
+    }
+    return { landZ: sim.pos.z, hitNet };
+  };
+
+  for (const shot of ['drive', 'clear', 'lift', 'forehand', 'backhand'] as const) {
+    const rear = traceShot({ x: -0.2, y: 1.85, z: -5.4 }, shot);
+    assert.equal(rear.hitNet, false, `Rear-court full-power ${shot} should clear net`);
+    assert.ok(rear.landZ <= 6.70 && rear.landZ >= 4.2, `Rear-court full-power ${shot} must stay IN bounds (z=${rear.landZ.toFixed(2)})`);
+
+    const mid = traceShot({ x: -0.2, y: 1.85, z: -3.2 }, shot);
+    assert.ok(mid.landZ > 6.70, `Mid-court full-power ${shot} should sail OUT (z=${mid.landZ.toFixed(2)})`);
+
+    const front = traceShot({ x: -0.2, y: 1.75, z: -1.6 }, shot);
+    assert.ok(front.landZ > 6.70, `Front-court full-power ${shot} should sail OUT (z=${front.landZ.toFixed(2)})`);
+  }
+}
+
+// 19. Mid/back-court dive still dives & makes contact, but ball falls short on hitter's own side (does not reach net)
+{
+  for (const [label, pz, sz] of [
+    ['mid-court', -3.6, -3.5],
+    ['back-court', -5.2, -5.0],
+  ] as const) {
+    const eng = new BadmintonMatchEngine('1v1', [
+      { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+      { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+    ]);
+    eng.phase = 'rally';
+    eng.players[0].pos = { x: 0, y: 0, z: pz };
+    eng.shuttle.active = true;
+    eng.shuttle.inPlay = true;
+    eng.shuttle.waitingForServe = false;
+    eng.shuttle.lastHitSide = 'B';
+    eng.shuttle.lastHitBy = 'b1';
+    eng.shuttle.pos = { x: -0.6, y: 0.55, z: sz };
+    eng.shuttle.vel = { x: 0, y: -0.6, z: -0.4 };
+    eng.setPlayerInput('h1', {
+      moveX: 0, moveZ: 0, aimX: 0, aimZ: 1.5, sprint: false, splitStep: false, lunge: false,
+      dive: true, jump: false, shotRequest: null, shotCharge: 0, seq: 1,
+    });
+    for (let i = 0; i < 12; i++) eng.step(1 / 60);
+    assert.ok(eng.players[0].diveTimer > 0, `${label} dive should still activate`);
+    assert.equal(eng.shuttle.lastHitBy, 'h1', `${label} dive should still reach & tap the shuttle`);
+
+    let maxZReached = eng.shuttle.pos.z;
+    for (let i = 0; i < 90 && eng.shuttle.active; i++) {
+      eng.step(1 / 60);
+      maxZReached = Math.max(maxZReached, eng.shuttle.pos.z);
+    }
+    assert.ok(maxZReached < -0.1, `${label} dive scoop must NOT reach the net or opponent (maxZ=${maxZReached.toFixed(2)})`);
+  }
+}
+
+// 20. Smashing while looking very low down drives the shuttle into the net
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const h = eng.players[0];
+  const traceSmashWithPitch = (contact: { x: number; y: number; z: number }, pitch: number) => {
+    const plan = computeShotPlan(h, contact, 'smash', 0, 3.8, 0.72, false, '1v1', undefined, pitch);
+    const sim: ShuttleSimState = {
+      pos: { ...contact }, vel: { ...plan.velocity }, dir: { ...plan.velocity },
+      active: true, inPlay: true, waitingForServe: false, isServeShot: false,
+      timeSinceHit: 0, tumbleSpin: 0, lastHitBy: 'h1', lastHitSide: 'A',
+      lastShotType: 'smash', lastHitSpeedKmh: plan.speedKmh, clippedNet: false,
+    };
+    let hitNet = false;
+    for (let f = 0; f < 180 && sim.active; f++) {
+      const out = stepShuttlePhysics(sim, 1 / 60);
+      if (out.hitNetSolid) hitNet = true;
+    }
+    return { hitNet, landZ: sim.pos.z };
+  };
+
+  for (const contact of [
+    { x: 0, y: 2.45, z: -3.6 },
+    { x: -0.2, y: 2.25, z: -1.3 },
+  ]) {
+    const normalRes = traceSmashWithPitch(contact, -0.35);
+    assert.equal(normalRes.hitNet, false, `Normal downward pitch smash at z=${contact.z} should clear net`);
+
+    const tooLowRes = traceSmashWithPitch(contact, -0.70);
+    assert.equal(tooLowRes.hitNet, true, `Very low camera pitch smash (-0.70) at z=${contact.z} must hit the net`);
+  }
+}
+
+// 21. Official BWF-style Broadcast Scoreboard view-model covers score updates, service changes,
+// game completion, new game initialization, match point, match victory, and singles vs doubles layouts
+{
+  const s = createInitialScoreState(['a1'], ['b1']);
+  const vmStart = buildScoreboardViewModel({
+    format: '1v1',
+    phase: 'pre_serve',
+    score: s,
+    teamANames: ['PLAYER 1'],
+    teamBNames: ['V. AXELSEN AI'],
+  });
+  assert.equal(vmStart.categoryLabel, "Men's Singles");
+  assert.equal(vmStart.gameLabel, 'Game 1');
+  assert.equal(vmStart.badgeText, 'SERVE');
+  assert.equal(vmStart.servingSide, 'A');
+  assert.equal(vmStart.previousGames.length, 0);
+
+  // Point updates & service switch to B
+  awardRallyPoint(s, 'B', '1v1', ['a1'], ['b1']);
+  const vmServeSwitch = buildScoreboardViewModel({
+    format: '1v1',
+    phase: 'rally',
+    score: s,
+    teamANames: ['PLAYER 1'],
+    teamBNames: ['V. AXELSEN AI'],
+  });
+  assert.equal(vmServeSwitch.pointsB, 1);
+  assert.equal(vmServeSwitch.servingSide, 'B');
+  assert.equal(vmServeSwitch.badgeText, 'LIVE');
+
+  // Game Point at 20-10 in Game 1
+  for (let i = 0; i < 20; i++) awardRallyPoint(s, 'A', '1v1', ['a1'], ['b1']);
+  const vmGamePt = buildScoreboardViewModel({
+    format: '1v1',
+    phase: 'pre_serve',
+    score: s,
+    teamANames: ['PLAYER 1'],
+    teamBNames: ['V. AXELSEN AI'],
+  });
+  assert.equal(vmGamePt.pointsA, 20);
+  assert.equal(vmGamePt.badgeText, 'GAME PT');
+
+  // Game 1 completes -> new Game 2 initialized with Game 1 history
+  awardRallyPoint(s, 'A', '1v1', ['a1'], ['b1']);
+  const vmGame2Init = buildScoreboardViewModel({
+    format: '1v1',
+    phase: 'interval',
+    score: s,
+    teamANames: ['PLAYER 1'],
+    teamBNames: ['V. AXELSEN AI'],
+  });
+  assert.equal(vmGame2Init.gameLabel, 'Game 2');
+  assert.equal(vmGame2Init.gamesA, 1);
+  assert.equal(vmGame2Init.pointsA, 0);
+  assert.equal(vmGame2Init.pointsB, 0);
+  assert.equal(vmGame2Init.previousGames.length, 1);
+  assert.deepEqual(vmGame2Init.previousGames[0], { gameNumber: 1, a: 21, b: 1, winner: 'A' });
+  assert.equal(vmGame2Init.badgeText, 'INTERVAL');
+
+  // Doubles layout + Match Point (gamesA === 1, pointsA === 20)
+  for (let i = 0; i < 20; i++) awardRallyPoint(s, 'A', '2v2', ['a1', 'a2'], ['b1', 'b2']);
+  const vmDoublesMP = buildScoreboardViewModel({
+    format: '2v2',
+    phase: 'pre_serve',
+    score: s,
+    teamANames: ['NICHOLAS', 'K. LEE'],
+    teamBNames: ['AXELSEN AI', 'ANTSON AI'],
+  });
+  assert.equal(vmDoublesMP.isDoubles, true);
+  assert.equal(vmDoublesMP.categoryLabel, 'Doubles');
+  assert.equal(vmDoublesMP.teamAName, 'NICHOLAS / K. LEE');
+  assert.equal(vmDoublesMP.badgeText, 'MATCH PT');
+
+  // Match Victory keeps prior game (1) in previousGames while showing Game 2's 21 in live points block
+  awardRallyPoint(s, 'A', '2v2', ['a1', 'a2'], ['b1', 'b2']);
+  const vmFinal = buildScoreboardViewModel({
+    format: '2v2',
+    phase: 'match_over',
+    score: s,
+    teamANames: ['NICHOLAS', 'K. LEE'],
+    teamBNames: ['AXELSEN AI', 'ANTSON AI'],
+  });
+  assert.equal(vmFinal.gamesA, 2);
+  assert.equal(vmFinal.pointsA, 21);
+  assert.equal(vmFinal.previousGames.length, 1);
+  assert.equal(vmFinal.badgeText, 'FINAL');
+}
+
+// 22. Defensive Lunge works in mid-court & back-court, does NOT auto-hit, and extends manual drive/lob reach
+{
+  // A. Back-court lunge from standstill launches toward shuttle, sets animState='lunge', does NOT auto-hit
+  for (const [label, pz, sz] of [
+    ['mid-court', -3.6, -3.5],
+    ['back-court', -5.4, -5.3],
+  ] as const) {
+    const engNoAuto = new BadmintonMatchEngine('1v1', [
+      { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+      { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+    ]);
+    engNoAuto.phase = 'rally';
+    engNoAuto.players[0].pos = { x: 0, y: 0, z: pz };
+    engNoAuto.shuttle.active = true;
+    engNoAuto.shuttle.inPlay = true;
+    engNoAuto.shuttle.waitingForServe = false;
+    engNoAuto.shuttle.lastHitSide = 'B';
+    engNoAuto.shuttle.lastHitBy = 'b1';
+    engNoAuto.shuttle.pos = { x: 1.55, y: 0.65, z: sz };
+    engNoAuto.shuttle.vel = { x: 0, y: -0.25, z: -0.2 };
+    engNoAuto.setPlayerInput('h1', {
+      moveX: 0, moveZ: 0, aimX: 0, aimZ: 4.5, sprint: false, splitStep: false, lunge: true,
+      dive: false, jump: false, shotRequest: null, shotCharge: 0, seq: 1,
+    });
+    for (let i = 0; i < 12; i++) engNoAuto.step(1 / 60);
+    assert.ok(engNoAuto.players[0].lungeTimer > 0, `${label} lunge should activate`);
+    assert.equal(engNoAuto.players[0].animState, 'lunge', `${label} lunge should play lunge animation`);
+    assert.equal(engNoAuto.shuttle.lastHitBy, 'b1', `${label} lunge must NOT automatically hit the shuttle`);
+
+    // B. Manual Drive or Lob during lunge reaches a wide 1.62m ball that standing drive misses!
+    const mkManualAttempt = (useLunge: boolean, shot: 'drive' | 'clear') => {
+      const e = new BadmintonMatchEngine('1v1', [
+        { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+        { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+      ]);
+      e.phase = 'rally';
+      e.players[0].pos = { x: 0, y: 0, z: pz };
+      e.players[0].lungeTimer = useLunge ? 0.35 : 0;
+      e.shuttle.active = true;
+      e.shuttle.inPlay = true;
+      e.shuttle.waitingForServe = false;
+      e.shuttle.lastHitSide = 'B';
+      e.shuttle.lastHitBy = 'b1';
+      e.shuttle.pos = { x: 1.62, y: 0.95, z: sz };
+      e.shuttle.vel = { x: 0, y: -0.2, z: -0.2 };
+      e.setPlayerInput('h1', {
+        moveX: 0, moveZ: 0, aimX: 0, aimZ: 5.0, sprint: false, splitStep: false, lunge: false,
+        dive: false, jump: false, shotRequest: shot, shotCharge: 0.6, lookPitch: -0.25, seq: 1,
+      });
+      e.step(1 / 60);
+      return e.shuttle.lastHitBy === 'h1';
+    };
+
+    assert.equal(mkManualAttempt(false, 'drive'), false, `${label} standing drive at 1.62m should miss`);
+    assert.equal(mkManualAttempt(true, 'drive'), true, `${label} lunge + manual drive at 1.62m should connect`);
+    assert.equal(mkManualAttempt(true, 'clear'), true, `${label} lunge + manual lob/clear at 1.62m should connect`);
+  }
+}
+
+// 23. Online Multiplayer hardening: sticky one-shot input latching & server loadout sanitization
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  eng.phase = 'rally';
+  eng.shuttle.active = true;
+  eng.shuttle.inPlay = true;
+  eng.shuttle.waitingForServe = false;
+  eng.shuttle.lastHitSide = 'B';
+  eng.shuttle.pos = { x: 0.2, y: 1.4, z: -3.2 };
+  eng.players[0].pos = { x: 0, y: 0, z: -3.4 };
+
+  // Packet 1 fires lunge + shotRequest; Packet 2 (trailing movement before server tick) sends false/null
+  eng.setPlayerInput('h1', {
+    moveX: 0, moveZ: 1, aimX: 0, aimZ: 4, sprint: false, splitStep: false, lunge: true,
+    dive: false, jump: false, shotRequest: 'drive', shotCharge: 0.5, seq: 10,
+  });
+  eng.setPlayerInput('h1', {
+    moveX: 0.4, moveZ: 1, aimX: 0, aimZ: 4, sprint: false, splitStep: false, lunge: false,
+    dive: false, jump: false, shotRequest: null, shotCharge: 0, seq: 11,
+  });
+  eng.step(1 / 60);
+  assert.ok(eng.players[0].lungeTimer > 0, 'Sticky input latch must preserve lunge across trailing movement packet');
+  assert.equal(eng.shuttle.lastHitBy, 'h1', 'Sticky input latch must preserve shotRequest across trailing packet');
+
+  // Server sanitizeLoadout strips modelUrl & normalizes invalid fields
+  const clean = sanitizeLoadout({
+    displayName: '   Pro   Player  ',
+    countryCode: 'IDN',
+    hairStyle: 'swept',
+    racketId: 'voltric-pro',
+    jerseyColor: '#123456',
+    modelUrl: 'javascript:alert(1)',
+  });
+  assert.equal(clean.displayName, 'Pro Player');
+  assert.equal(clean.countryCode, 'IDN');
+  assert.equal(clean.hairStyle, 'swept');
+  assert.equal(clean.racketId, 'voltric-pro');
+  assert.equal((clean as CharacterLoadout).modelUrl, undefined, 'Custom modelUrl must be stripped server-side');
+}
+
+// 24. Opponent AI never hits a double or double-swings on the same ball (including 2v2 doubles & net play)
+{
+  for (const format of ['1v1', '2v2'] as const) {
+    const slots =
+      format === '1v1'
+        ? [
+            { id: 'a1', name: 'Bot A', side: 'A' as const, slotIndex: 0, isAI: true, difficulty: 'world_tour' as const, loadout: dummyLoadout },
+            { id: 'b1', name: 'Bot B', side: 'B' as const, slotIndex: 0, isAI: true, difficulty: 'world_tour' as const, loadout: dummyLoadout },
+          ]
+        : [
+            { id: 'a1', name: 'Bot A1', side: 'A' as const, slotIndex: 0, isAI: true, difficulty: 'world_tour' as const, loadout: dummyLoadout },
+            { id: 'a2', name: 'Bot A2', side: 'A' as const, slotIndex: 1, isAI: true, difficulty: 'world_tour' as const, loadout: dummyLoadout },
+            { id: 'b1', name: 'Bot B1', side: 'B' as const, slotIndex: 0, isAI: true, difficulty: 'world_tour' as const, loadout: dummyLoadout },
+            { id: 'b2', name: 'Bot B2', side: 'B' as const, slotIndex: 1, isAI: true, difficulty: 'world_tour' as const, loadout: dummyLoadout },
+          ];
+    const eng = new BadmintonMatchEngine(format, slots);
+    let prevHitId = -1;
+    let prevHitSide: 'A' | 'B' | null = null;
+    for (let f = 0; f < 1800; f++) {
+      eng.step(1 / 60);
+      if (eng.phase === 'pre_serve' || eng.phase === 'point_over' || eng.phase === 'interval') {
+        prevHitSide = null;
+      }
+      if (eng.lastEvent && eng.lastEvent.id !== prevHitId && eng.lastEvent.type === 'hit') {
+        prevHitId = eng.lastEvent.id;
+        const side = eng.lastEvent.side ?? null;
+        if (prevHitSide !== null && side !== null) {
+          assert.notEqual(side, prevHitSide, `${format} AI must never hit twice in a row on the same rally (side ${side})`);
+        }
+        prevHitSide = side;
+      }
+    }
+  }
+}
+
+console.log('ALL BADMINTON ENGINE & BWF RULES TESTS PASSED!');
