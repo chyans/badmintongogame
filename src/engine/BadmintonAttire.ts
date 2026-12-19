@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { OUTFIT_CATALOG } from '@shared/constants.ts';
+import {
+  OUTFIT_CATALOG,
+  SHOE_CATALOG,
+  type KitPatternStyle,
+  type OutfitPreset,
+  type ShoePreset,
+} from '@shared/constants.ts';
 import { drawCountryFlagCanvas, getCountryByCode } from '@shared/countries.ts';
 import type { CharacterLoadout } from '@shared/types.ts';
 
@@ -18,8 +24,10 @@ export interface BadmintonAttireUniforms {
   jersey: {
     uPrimary: { value: THREE.Color };
     uDark: { value: THREE.Color };
+    uSecondary: { value: THREE.Color };
     uAccent: { value: THREE.Color };
     uTrim: { value: THREE.Color };
+    uPattern: { value: number };
     uBackBadgeTex: { value: THREE.Texture };
     uChestFlagTex: { value: THREE.Texture };
     _badgeSig?: string;
@@ -35,8 +43,9 @@ export interface BadmintonAttireUniforms {
   };
   shoes: {
     uShoePrimary: { value: THREE.Color };
+    uShoeSecondary: { value: THREE.Color };
     uShoeAccent: { value: THREE.Color };
-    uShoeTeam: { value: THREE.Color };
+    uShoeSole: { value: THREE.Color };
   };
 }
 
@@ -47,7 +56,11 @@ function createEmptyBadgeTexture(): THREE.DataTexture {
   return tex;
 }
 
-function createBackJerseyBadgeTexture(countryCode: string, playerName: string): THREE.Texture {
+function createBackJerseyBadgeTexture(
+  countryCode: string,
+  playerName: string,
+  isLightJersey = false
+): THREE.Texture {
   if (typeof document === 'undefined') return createEmptyBadgeTexture();
   const c = document.createElement('canvas');
   c.width = 512;
@@ -62,10 +75,17 @@ function createBackJerseyBadgeTexture(countryCode: string, playerName: string): 
   ctx.font = '900 44px "Barlow Condensed", "Arial Narrow", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = 'rgba(10, 14, 22, 0.72)';
-  ctx.strokeText(labelName, 256, 56, 470);
-  ctx.fillStyle = '#f8fafc';
+  if (isLightJersey) {
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.9)';
+    ctx.strokeText(labelName, 256, 56, 470);
+    ctx.fillStyle = '#0f172a';
+  } else {
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(10, 14, 22, 0.72)';
+    ctx.strokeText(labelName, 256, 56, 470);
+    ctx.fillStyle = '#f8fafc';
+  }
   ctx.fillText(labelName, 256, 56, 470);
 
   // Centered crisp National Flag + Country Code badge right below name (just like BWF tournament jerseys!)
@@ -124,28 +144,31 @@ function createChestFlagTexture(countryCode: string): THREE.Texture {
 export function createAttireUniforms(): BadmintonAttireUniforms {
   return {
     jersey: {
-      uPrimary: { value: new THREE.Color('#1a46b8') },
+      uPrimary: { value: new THREE.Color('#1646b8') },
       uDark: { value: new THREE.Color('#0c1424') },
+      uSecondary: { value: new THREE.Color('#0c1a3d') },
       uAccent: { value: new THREE.Color('#38bdf8') },
       uTrim: { value: new THREE.Color('#e8eef6') },
+      uPattern: { value: 0 },
       uBackBadgeTex: { value: createEmptyBadgeTexture() },
       uChestFlagTex: { value: createEmptyBadgeTexture() },
       _badgeSig: '',
     },
     bottom: {
-      uShortsPrimary: { value: new THREE.Color('#111827') },
+      uShortsPrimary: { value: new THREE.Color('#0f172a') },
       uShortsAccent: { value: new THREE.Color('#38bdf8') },
       uShortsTrim: { value: new THREE.Color('#e6ecf4') },
       // Warm natural athletic skin default; refined automatically from AvatarBody diffuse map at runtime
       uSkinColor: { value: new THREE.Color('#c89372') },
       uSockBase: { value: new THREE.Color('#e8edf3') },
-      uSockStripe1: { value: new THREE.Color('#1a46b8') },
+      uSockStripe1: { value: new THREE.Color('#1646b8') },
       uSockStripe2: { value: new THREE.Color('#38bdf8') },
     },
     shoes: {
-      uShoePrimary: { value: new THREE.Color('#e8edf3') },
-      uShoeAccent: { value: new THREE.Color('#38bdf8') },
-      uShoeTeam: { value: new THREE.Color('#1a46b8') },
+      uShoePrimary: { value: new THREE.Color('#f1f5f9') },
+      uShoeSecondary: { value: new THREE.Color('#1e293b') },
+      uShoeAccent: { value: new THREE.Color('#00b98a') },
+      uShoeSole: { value: new THREE.Color('#9a5a22') },
     },
   };
 }
@@ -220,15 +243,45 @@ export function sampleAverageSkinColor(
   return null;
 }
 
+const KIT_PATTERN_INDEX: Record<KitPatternStyle, number> = {
+  shoulder_slash: 0,
+  blade_trim: 1,
+  chevron: 2,
+  crown_yoke: 3,
+  speed_panel: 4,
+  split_pro: 5,
+};
+
+export function resolveOutfitPreset(loadout: CharacterLoadout): OutfitPreset | undefined {
+  if (loadout.outfitId) {
+    const byId = OUTFIT_CATALOG.find((p) => p.id === loadout.outfitId);
+    if (byId) return byId;
+  }
+  const jLower = loadout.jerseyColor.toLowerCase();
+  return OUTFIT_CATALOG.find((p) => p.jerseyColor.toLowerCase() === jLower);
+}
+
+export function resolveShoePreset(loadout: CharacterLoadout): ShoePreset {
+  if (loadout.shoeId) {
+    const byId = SHOE_CATALOG.find((s) => s.id === loadout.shoeId);
+    if (byId) return byId;
+  }
+  const sLower = (loadout.shoeColor || '').toLowerCase();
+  const byColor = SHOE_CATALOG.find((s) => s.upperColor.toLowerCase() === sLower);
+  if (byColor) return byColor;
+  const fallback = SHOE_CATALOG[0];
+  return {
+    ...fallback,
+    upperColor: loadout.shoeColor || fallback.upperColor,
+  };
+}
+
 /**
  * Resolves a cohesive BWF World Tour accent color from the loadout's jersey color
  * (matching OUTFIT_CATALOG when possible, or deriving a crisp athletic complement).
  */
 export function resolveKitAccentColor(loadout: CharacterLoadout): THREE.Color {
-  const jLower = loadout.jerseyColor.toLowerCase();
-  const preset = OUTFIT_CATALOG.find(
-    (p) => p.jerseyColor.toLowerCase() === jLower
-  );
+  const preset = resolveOutfitPreset(loadout);
   if (preset) {
     return new THREE.Color(preset.accentColor);
   }
@@ -249,28 +302,42 @@ export function syncAttireUniforms(
   skinMaterials: THREE.MeshStandardMaterial[],
   sweatbandMaterials: THREE.MeshStandardMaterial[]
 ): void {
+  const preset = resolveOutfitPreset(loadout);
   const primary = new THREE.Color(loadout.jerseyColor);
-  // Keep saturated colors grounded under indoor stadium ACES tone-mapping
-  const primaryCalibrated = primary.clone().multiplyScalar(0.90);
-  const darkPanel = primary.clone().lerp(new THREE.Color('#090e18'), 0.74);
+  const lum = 0.2126 * primary.r + 0.7152 * primary.g + 0.0722 * primary.b;
+  const isLightJersey = lum > 0.52;
+  // Calibrate bright whites slightly (~0.88) so studio ACES preserves knit weave instead of clipping
+  const primaryCalibrated = primary.clone().multiplyScalar(isLightJersey ? 0.88 : 0.91);
+  const darkPanel = primary.clone().lerp(new THREE.Color('#090e18'), 0.76);
+  const secondary = preset
+    ? new THREE.Color(preset.secondaryColor).multiplyScalar(0.92)
+    : darkPanel.clone();
   const accent = resolveKitAccentColor(loadout);
   const shorts = new THREE.Color(loadout.shortsColor);
-  const shoe = new THREE.Color(loadout.shoeColor);
+  const shoePreset = resolveShoePreset(loadout);
+  const shoeUpper = new THREE.Color(loadout.shoeColor || shoePreset.upperColor);
+  const shoeLum = 0.2126 * shoeUpper.r + 0.7152 * shoeUpper.g + 0.0722 * shoeUpper.b;
 
   // Jersey
   uniforms.jersey.uPrimary.value.copy(primaryCalibrated);
   uniforms.jersey.uDark.value.copy(darkPanel);
+  uniforms.jersey.uSecondary.value.copy(secondary);
   uniforms.jersey.uAccent.value.copy(accent);
-  uniforms.jersey.uTrim.value.set('#e8eef6');
+  uniforms.jersey.uTrim.value.set(isLightJersey ? '#1e293b' : '#edf2f7');
+  uniforms.jersey.uPattern.value = preset ? KIT_PATTERN_INDEX[preset.pattern] : 0;
 
   const countryCode = (loadout.countryCode || 'INT').trim().toUpperCase();
   const displayName = (loadout.displayName || 'PLAYER').trim();
-  const badgeSig = `${countryCode}|${displayName}`;
+  const badgeSig = `${countryCode}|${displayName}|${isLightJersey ? 'L' : 'D'}`;
   if (uniforms.jersey._badgeSig !== badgeSig) {
     uniforms.jersey._badgeSig = badgeSig;
     uniforms.jersey.uBackBadgeTex.value?.dispose();
     uniforms.jersey.uChestFlagTex.value?.dispose();
-    uniforms.jersey.uBackBadgeTex.value = createBackJerseyBadgeTexture(countryCode, displayName);
+    uniforms.jersey.uBackBadgeTex.value = createBackJerseyBadgeTexture(
+      countryCode,
+      displayName,
+      isLightJersey
+    );
     uniforms.jersey.uChestFlagTex.value = createChestFlagTexture(countryCode);
   }
 
@@ -278,8 +345,8 @@ export function syncAttireUniforms(
   uniforms.bottom.uShortsPrimary.value.copy(shorts);
   uniforms.bottom.uShortsAccent.value.copy(accent);
   uniforms.bottom.uShortsTrim.value.set('#e5ecf4');
-  uniforms.bottom.uSockBase.value.set('#e6ebf2');
-  uniforms.bottom.uSockStripe1.value.copy(primaryCalibrated);
+  uniforms.bottom.uSockBase.value.set('#e7ecf3');
+  uniforms.bottom.uSockStripe1.value.copy(isLightJersey ? secondary : primaryCalibrated);
   uniforms.bottom.uSockStripe2.value.copy(accent);
 
   const sampledSkin = sampleAverageSkinColor(skinMaterials);
@@ -298,18 +365,20 @@ export function syncAttireUniforms(
     uniforms.bottom.uSkinColor.value.set(loadout.skinTone).multiplyScalar(0.94);
   }
 
-  // Court shoes
-  uniforms.shoes.uShoePrimary.value.copy(shoe).multiplyScalar(0.94);
-  uniforms.shoes.uShoeAccent.value.copy(accent);
-  uniforms.shoes.uShoeTeam.value.copy(primaryCalibrated);
+  // Dedicated Court Shoes (independent of shirt accent so player's sneaker choice shines!)
+  uniforms.shoes.uShoePrimary.value.copy(shoeUpper).multiplyScalar(shoeLum > 0.52 ? 0.90 : 0.95);
+  uniforms.shoes.uShoeSecondary.value.set(shoePreset.cageColor).multiplyScalar(0.92);
+  uniforms.shoes.uShoeAccent.value.set(shoePreset.accentColor);
+  uniforms.shoes.uShoeSole.value.set(shoePreset.soleColor);
 
-  // Terry wrist sweatband: crisp team/dark athletic band with subtle accent tone
+  // Terry wrist sweatband: sleek athletic band matching kit primary/secondary & accent stripe
   for (let i = 0; i < sweatbandMaterials.length; i++) {
     const m = sweatbandMaterials[i];
     if (m.name === 'sweatband_stripe') {
       m.color.copy(accent);
+    } else if (isLightJersey) {
+      m.color.copy(secondary).lerp(new THREE.Color('#0f172a'), 0.25);
     } else {
-      // Dark athletic sweatband for light kits, crisp dark-navy/primary blend for colored kits
       m.color.copy(primaryCalibrated).lerp(new THREE.Color('#101724'), 0.42);
     }
     m.roughness = 0.94;
@@ -321,23 +390,25 @@ export function syncAttireUniforms(
 
 /**
  * Applies a crisp bind-space BWF Pro Badminton Jersey shader to outfit_top.
- * Preserves the GLB's sculpted cloth creases, normalMap, and fabric bump while painting
- * razor-sharp athletic V-neck collar, shoulder yoke, diagonal chest slash, sleeve cuffs,
- * breathable dark side gussets, and a pro back-of-jersey tournament motif.
+ * Preserves sculpted cloth creases, normalMap, and fabric bump while rendering
+ * tailored athletic blade/V-neck collars, kit-specific architectural cuts (uPattern),
+ * breathable micro-mesh gussets, left-chest flag badge, and back surname/nation plate.
  */
 export function applyBadmintonJerseyShader(
   mat: THREE.MeshStandardMaterial,
   u: BadmintonAttireUniforms['jersey']
 ): void {
-  mat.customProgramCacheKey = () => 'apex_badminton_jersey_v4';
+  mat.customProgramCacheKey = () => 'apex_badminton_jersey_v5';
   mat.polygonOffset = true;
   mat.polygonOffsetFactor = -1;
   mat.polygonOffsetUnits = -1;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPrimary = u.uPrimary;
     shader.uniforms.uDark = u.uDark;
+    shader.uniforms.uSecondary = u.uSecondary;
     shader.uniforms.uAccent = u.uAccent;
     shader.uniforms.uTrim = u.uTrim;
+    shader.uniforms.uPattern = u.uPattern;
     shader.uniforms.uBackBadgeTex = u.uBackBadgeTex;
     shader.uniforms.uChestFlagTex = u.uChestFlagTex;
 
@@ -369,8 +440,10 @@ vBindPos = aBindPos;
 varying vec3 vBindPos;
 uniform vec3 uPrimary;
 uniform vec3 uDark;
+uniform vec3 uSecondary;
 uniform vec3 uAccent;
 uniform vec3 uTrim;
+uniform float uPattern;
 uniform sampler2D uBackBadgeTex;
 uniform sampler2D uChestFlagTex;`
       )
@@ -383,34 +456,80 @@ uniform sampler2D uChestFlagTex;`
   float nz = vBindPos.z;
   float ax = abs(nx);
 
-  // Clean natural fabric fold shading without darkening the jersey
+  // Clean natural fabric fold shading without muddying whites
   float origLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-  float foldShade = mix(0.86, 1.05, smoothstep(0.06, 0.60, origLum));
+  float foldShade = mix(0.87, 1.04, smoothstep(0.06, 0.60, origLum));
 
-  // Fine breathable athletic knit texture
-  float knit = 0.992 + 0.008 * sin(nx * 440.0) * sin(ny * 440.0);
+  // Fine breathable athletic micro-mesh knit weave
+  float knit = 0.992 + 0.008 * sin(nx * 460.0) * sin(ny * 460.0);
+  float sideHoneycomb = 0.978 + 0.022 * sin(nx * 620.0 + ny * 620.0);
   vec3 col = uPrimary * knit;
 
-  // 1. Sleek tonal side contour panels (clean V-taper silhouette)
-  float sideMask = smoothstep(0.080, 0.090, ax) * (1.0 - smoothstep(0.715, 0.742, ny)) * (1.0 - smoothstep(0.038, 0.050, abs(nz)));
-  col = mix(col, mix(uPrimary, uDark, 0.52), sideMask);
+  // 1. Breathable mesh side contour gussets (slim V-taper BWF silhouette)
+  float sideMask = smoothstep(0.080, 0.092, ax) * (1.0 - smoothstep(0.715, 0.742, ny)) * (1.0 - smoothstep(0.036, 0.050, abs(nz)));
+  vec3 gussetCol = mix(uPrimary, uSecondary, 0.68) * sideHoneycomb;
+  col = mix(col, gussetCol, sideMask * 0.92);
 
-  // 2. Clean tailored collar rim along the actual physical neckline (no fake floating lines)
-  float neckRim = smoothstep(0.792, 0.808, ny) * (1.0 - smoothstep(0.068, 0.086, ax));
-  col = mix(col, uDark * 0.88, neckRim * 0.92);
-
-  // 3. Clean front chest: subtle tonal upper-chest yoke + crisp left-chest National Flag patch
+  // 2. Kit-specific architectural BWF pro graphic panels (clean, crisp, zero clutter)
   float frontMask = smoothstep(-0.004, 0.018, nz);
+  float torsoMask = 1.0 - smoothstep(0.095, 0.115, ax);
   if (frontMask > 0.01) {
-    float torsoMask = 1.0 - smoothstep(0.095, 0.112, ax);
-    float upperYoke = smoothstep(0.758, 0.772, ny) * torsoMask;
-
     vec3 frontCol = col;
-    frontCol = mix(frontCol, mix(uPrimary, uDark, 0.34), upperYoke);
+    float p = uPattern;
+
+    if (p < 0.5) {
+      // Pattern 0: Diagonal shoulder slash + hairline accent pipe
+      float diag = ny - nx * 0.44;
+      float slashPanel = smoothstep(0.730, 0.738, diag) * torsoMask;
+      float slashPipe = smoothstep(0.0038, 0.0010, abs(diag - 0.730)) * torsoMask;
+      frontCol = mix(frontCol, uSecondary, slashPanel * 0.92);
+      frontCol = mix(frontCol, uAccent, slashPipe * 0.92);
+    } else if (p < 1.5) {
+      // Pattern 1: Championship tailored upper yoke + sleek vertical placket line
+      float yoke = smoothstep(0.748, 0.758, ny) * torsoMask;
+      float yokePipe = smoothstep(0.0032, 0.0008, abs(ny - 0.748)) * torsoMask;
+      float placket = (1.0 - smoothstep(0.006, 0.012, ax)) * smoothstep(0.715, 0.795, ny);
+      frontCol = mix(frontCol, uSecondary, yoke * 0.94);
+      frontCol = mix(frontCol, uAccent, max(yokePipe, placket * 0.85) * 0.92);
+    } else if (p < 2.5) {
+      // Pattern 2: Sharp BWF V-chevron chest band
+      float chev = ny + ax * 0.42;
+      float band = smoothstep(0.742, 0.750, chev) * torsoMask;
+      float pipe = smoothstep(0.0038, 0.0010, abs(chev - 0.742)) * torsoMask;
+      frontCol = mix(frontCol, uSecondary, band * 0.92);
+      frontCol = mix(frontCol, uAccent, pipe * 0.90);
+    } else if (p < 3.5) {
+      // Pattern 3: Finals high-shoulder wing yoke + gold/accent blade trim
+      float wing = smoothstep(0.752, 0.764, ny + ax * 0.18) * torsoMask;
+      float wingEdge = smoothstep(0.0036, 0.0009, abs((ny + ax * 0.18) - 0.752)) * torsoMask;
+      frontCol = mix(frontCol, uDark, wing * 0.88);
+      frontCol = mix(frontCol, uAccent, wingEdge * 0.95);
+    } else if (p < 4.5) {
+      // Pattern 4: Dynamic angled rib-to-shoulder speed ribbon
+      float diagR = ny + nx * 0.52;
+      float panel = smoothstep(0.728, 0.736, diagR) * torsoMask;
+      float stripe = smoothstep(0.0042, 0.0010, abs(diagR - 0.728)) * torsoMask;
+      frontCol = mix(frontCol, uSecondary, panel * 0.92);
+      frontCol = mix(frontCol, uAccent, stripe * 0.92);
+    } else {
+      // Pattern 5: Asymmetric modern tour split shoulder
+      float split = ny - nx * 0.62;
+      float block = smoothstep(0.688, 0.696, split) * torsoMask;
+      float edge = smoothstep(0.0035, 0.0009, abs(split - 0.688)) * torsoMask;
+      frontCol = mix(frontCol, uSecondary, block * 0.90);
+      frontCol = mix(frontCol, uAccent, edge * 0.94);
+    }
+
+    // Tailored front V-neck / athletic blade collar with hairline accent trim
+    float neckShape = ny + ax * 0.16;
+    float neckRim = smoothstep(0.788, 0.802, neckShape) * (1.0 - smoothstep(0.068, 0.088, ax));
+    float neckPipe = smoothstep(0.0028, 0.0007, abs(neckShape - 0.787)) * (1.0 - smoothstep(0.064, 0.084, ax));
+    frontCol = mix(frontCol, uSecondary * 0.88, neckRim * 0.95);
+    frontCol = mix(frontCol, uAccent, neckPipe * 0.85);
 
     // Crisp left-chest National Flag patch
-    float uChest = (nx - 0.025) / 0.042;
-    float vChest = (ny - 0.706) / 0.028;
+    float uChest = (nx - 0.025) / 0.040;
+    float vChest = (ny - 0.704) / 0.027;
     if (uChest > 0.0 && uChest < 1.0 && vChest > 0.0 && vChest < 1.0) {
       vec4 chestPatch = texture2D(uChestFlagTex, vec2(uChest, vChest));
       frontCol = mix(frontCol, chestPatch.rgb, chestPatch.a);
@@ -419,11 +538,15 @@ uniform sampler2D uChestFlagTex;`
     col = mix(col, frontCol, frontMask);
   }
 
-  // 4. Clean back of jersey: uncluttered surface with crisp Player Name + Country Flag
+  // 3. Clean back of jersey: upper shoulder yoke + crisp Player Name + Country Flag plate
   float backMask = smoothstep(0.004, -0.018, nz);
   if (backMask > 0.01) {
     vec3 backCol = col;
     float backTorso = 1.0 - smoothstep(0.095, 0.115, ax);
+    float backYoke = smoothstep(0.768, 0.780, ny) * backTorso;
+    float backPipe = smoothstep(0.0028, 0.0008, abs(ny - 0.768)) * backTorso;
+    backCol = mix(backCol, uSecondary, backYoke * 0.88);
+    backCol = mix(backCol, uAccent, backPipe * 0.78);
 
     // Crisp Athlete Name + National Flag + Country Code printed cleanly onto upper back
     float uBack = (0.096 - nx) / 0.192;
@@ -436,15 +559,15 @@ uniform sampler2D uChestFlagTex;`
     col = mix(col, backCol, backMask);
   }
 
-  // 5. Tailored short-sleeve cuff trim
-  float sleeveCuff = smoothstep(0.172, 0.176, ax) * smoothstep(0.720, 0.735, ny);
-  float sleevePipe = smoothstep(0.0026, 0.0008, abs(ax - 0.172)) * smoothstep(0.720, 0.735, ny);
-  col = mix(col, uDark * 0.90, sleeveCuff * 0.88);
-  col = mix(col, uAccent, sleevePipe * 0.65);
+  // 4. Tailored short-sleeve cuff + crisp athletic trim piping
+  float sleeveCuff = smoothstep(0.172, 0.177, ax) * smoothstep(0.718, 0.736, ny);
+  float sleevePipe = smoothstep(0.0028, 0.0008, abs(ax - 0.172)) * smoothstep(0.718, 0.736, ny);
+  col = mix(col, uSecondary * 0.88, sleeveCuff * 0.90);
+  col = mix(col, uAccent, sleevePipe * 0.82);
 
-  // 6. Clean subtle lower hem
-  float bottomHem = 1.0 - smoothstep(0.502, 0.508, ny);
-  col = mix(col, mix(uPrimary, uDark, 0.30), bottomHem * 0.55);
+  // 5. Clean subtle lower hem
+  float bottomHem = 1.0 - smoothstep(0.502, 0.509, ny);
+  col = mix(col, mix(uPrimary, uDark, 0.30), bottomHem * 0.60);
 
   diffuseColor.rgb = col * foldShade;
 }`
@@ -598,11 +721,12 @@ export function applyBadmintonShoesShader(
   mat: THREE.MeshStandardMaterial,
   u: BadmintonAttireUniforms['shoes']
 ): void {
-  mat.customProgramCacheKey = () => 'apex_badminton_shoes_v1';
+  mat.customProgramCacheKey = () => 'apex_badminton_shoes_v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uShoePrimary = u.uShoePrimary;
+    shader.uniforms.uShoeSecondary = u.uShoeSecondary;
     shader.uniforms.uShoeAccent = u.uShoeAccent;
-    shader.uniforms.uShoeTeam = u.uShoeTeam;
+    shader.uniforms.uShoeSole = u.uShoeSole;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -623,40 +747,60 @@ vBindPos = aBindPos;`
         `#include <common>
 varying vec3 vBindPos;
 uniform vec3 uShoePrimary;
+uniform vec3 uShoeSecondary;
 uniform vec3 uShoeAccent;
-uniform vec3 uShoeTeam;`
+uniform vec3 uShoeSole;`
       )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
 {
+  float ax = abs(vBindPos.x);
   float ny = vBindPos.y;
   float nz = vBindPos.z;
   float origLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
   float shoeShade = mix(0.76, 1.08, smoothstep(0.05, 0.62, origLum));
 
-  // 1. Iconic non-marking natural gum-rubber indoor court outsole
+  // 1. Sculpted non-marking indoor court outsole (natural gum rubber or frosted ice)
   float gumSole = 1.0 - smoothstep(0.010, 0.014, ny);
-  // 2. Cushioned matte off-white EVA midsole
-  float midSole = smoothstep(0.010, 0.014, ny) * (1.0 - smoothstep(0.025, 0.029, ny));
-  // 3. Breathable athletic upper
-  float upper = smoothstep(0.025, 0.029, ny);
+  // Subtle medial forefoot lunge toe-drag bumper
+  float toeDrag = (1.0 - smoothstep(0.022, 0.032, ny)) * smoothstep(0.035, 0.068, nz) * (1.0 - smoothstep(0.072, 0.095, ax));
+  gumSole = clamp(gumSole + toeDrag * 0.78, 0.0, 1.0);
 
-  vec3 gumCol = vec3(0.54, 0.30, 0.11); // rich non-marking court gum rubber (linear)
-  vec3 midCol = vec3(0.78, 0.81, 0.85);
-  // Heel stabilizer clip in team accent
-  float heelClip = smoothstep(-0.010, -0.028, nz) * midSole;
-  midCol = mix(midCol, uShoeTeam, heelClip * 0.85);
+  // 2. Sculpted EVA cushioned midsole with contrast heel stabilizer clip
+  float midSole = smoothstep(0.010, 0.014, ny) * (1.0 - smoothstep(0.025, 0.030, ny)) * (1.0 - gumSole);
+  float upper = smoothstep(0.025, 0.030, ny) * (1.0 - toeDrag * 0.65);
 
-  vec3 upperCol = uShoePrimary;
-  // Lateral dynamic badminton claw/chevron accent stripe on upper
-  float claw = smoothstep(0.005, 0.001, abs((ny - 0.039) - (nz - 0.005) * 0.24)) * smoothstep(-0.04, 0.04, nz);
-  float claw2 = smoothstep(0.004, 0.001, abs((ny - 0.046) - (nz - 0.005) * 0.24)) * smoothstep(-0.03, 0.035, nz);
-  upperCol = mix(upperCol, uShoeTeam, claw * 0.90);
-  upperCol = mix(upperCol, uShoeAccent, claw2 * 0.88);
-  // Dark athletic padded collar lining at ankle opening
+  vec3 gumCol = uShoeSole * (0.94 + 0.06 * sin(nz * 260.0));
+  vec3 midCol = mix(vec3(0.84, 0.87, 0.91), uShoePrimary * 0.45 + vec3(0.32), 0.18);
+  // Lateral Power-Cushion stabilizer clip & heel counter in cage/accent tone
+  float heelClip = smoothstep(-0.008, -0.026, nz) * midSole;
+  float cushionWindow = smoothstep(-0.020, -0.030, nz) * smoothstep(0.013, 0.017, ny) * (1.0 - smoothstep(0.020, 0.024, ny));
+  midCol = mix(midCol, uShoeSecondary, heelClip * 0.88);
+  midCol = mix(midCol, uShoeAccent, cushionWindow * 0.92);
+
+  // 3. Engineered mesh upper + dual lateral stability claw + athletic laces + collar
+  float meshTex = 0.96 + 0.04 * sin(ax * 580.0) * sin(nz * 580.0);
+  vec3 upperCol = uShoePrimary * meshTex;
+
+  // Dynamic dual lateral claw stability bands across midfoot
+  float claw = smoothstep(0.0055, 0.0012, abs((ny - 0.038) - (nz - 0.004) * 0.25)) * smoothstep(-0.040, 0.042, nz);
+  float claw2 = smoothstep(0.0042, 0.0010, abs((ny - 0.046) - (nz - 0.004) * 0.25)) * smoothstep(-0.030, 0.036, nz);
+  upperCol = mix(upperCol, uShoeSecondary, claw * 0.92);
+  upperCol = mix(upperCol, uShoeAccent, claw2 * 0.90);
+
+  // Contrast midfoot heel tab / counter wrap
+  float heelWrap = (1.0 - smoothstep(-0.036, -0.020, nz)) * smoothstep(0.028, 0.036, ny);
+  upperCol = mix(upperCol, uShoeSecondary, heelWrap * 0.86);
+
+  // Contrast athletic laces down top of instep
+  float laceZone = (1.0 - smoothstep(0.014, 0.022, abs(ax - 0.095))) * smoothstep(-0.008, 0.044, nz) * smoothstep(0.040, 0.056, ny);
+  float laceRungs = 0.5 + 0.5 * sin(nz * 420.0);
+  upperCol = mix(upperCol, mix(uShoeSecondary, uShoeAccent, 0.45), laceZone * smoothstep(0.35, 0.85, laceRungs) * 0.65);
+
+  // Padded dark ankle collar lining
   float collar = smoothstep(0.055, 0.062, ny);
-  upperCol = mix(upperCol, vec3(0.035, 0.045, 0.065), collar * 0.85);
+  upperCol = mix(upperCol, uShoeSecondary * 0.35 + vec3(0.02, 0.025, 0.035), collar * 0.88);
 
   vec3 finalCol = gumCol * gumSole + midCol * midSole + upperCol * upper;
   diffuseColor.rgb = finalCol * shoeShade;
@@ -667,8 +811,8 @@ uniform vec3 uShoeTeam;`
         `#include <roughnessmap_fragment>
 {
   float gumR = 1.0 - smoothstep(0.010, 0.014, vBindPos.y);
-  float midR = smoothstep(0.010, 0.014, vBindPos.y) * (1.0 - smoothstep(0.025, 0.029, vBindPos.y));
-  roughnessFactor = mix(0.66, 0.56, gumR) + 0.08 * midR;
+  float midR = smoothstep(0.010, 0.014, vBindPos.y) * (1.0 - smoothstep(0.025, 0.030, vBindPos.y));
+  roughnessFactor = mix(0.64, 0.52, gumR) + 0.08 * midR;
 }`
       );
   };

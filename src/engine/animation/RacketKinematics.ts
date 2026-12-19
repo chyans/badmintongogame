@@ -353,9 +353,12 @@ export function applyRacketContactAndClearanceIK(
   // ------------------------------------------------------------------
   if (sim.swingTimer > 0 && sim.swingDuration > 0 && sim.diveTimer <= 0) {
     const prog = clamp(1 - sim.swingTimer / sim.swingDuration, 0, 1);
-    // Synchronized impact bell curve: rises rapidly into contact (~0.18..0.32) and blends out cleanly
-    // into the natural follow-through without fighting recovery!
-    const impactEnv = smoothstep(0.05, 0.20, prog) * (1 - smoothstep(0.36, 0.58, prog));
+    const isSmash = sim.swingKind === 'swing_smash';
+    // Synchronized impact bell curve: for smashes, delay IK onset until AFTER the behind-shoulder racket drop (~0.24)
+    // so contact IK never fights the external shoulder coil!
+    const impactEnv = isSmash
+      ? smoothstep(0.24, 0.36, prog) * (1 - smoothstep(0.42, 0.56, prog))
+      : smoothstep(0.05, 0.20, prog) * (1 - smoothstep(0.36, 0.58, prog));
 
     if (impactEnv > 0.01) {
       // Transform real 3D shuttle contact point into character-local frame (aligned with baseFacingYaw)
@@ -380,8 +383,8 @@ export function applyRacketContactAndClearanceIK(
         const sc = maxAnatReach / reachDist;
         _targetLocal.set(-0.18 + offX * sc, shY + offY * sc, offZ * sc);
       }
-      // Never pull sweet-spot underground
-      _targetLocal.y = Math.max(0.28, _targetLocal.y);
+      // Preserve tall vertical overhead smash reach instead of letting low targets droop the smash elbow
+      _targetLocal.y = Math.max(isSmash ? 2.08 : 0.28, _targetLocal.y);
 
       // Record base choreographed angles so IK stays within smooth bounded corrections
       _origArm.armRX = pose.armRX;

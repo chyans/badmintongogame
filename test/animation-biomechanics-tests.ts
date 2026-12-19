@@ -467,4 +467,66 @@ const DT = 1 / 60;
   assert.ok(minLeftThighForward <= -0.35, `TEST 11: lead left leg should step forward cleanly (${minLeftThighForward.toFixed(3)})`);
 }
 
-console.log('ALL 11 PROFESSIONAL BADMINTON ANIMATION & BIOMECHANICS TESTS PASSED!');
+// TEST 12: Directional Lateral Lunge RIGHT (D + CTRL) & LEFT (A + CTRL)
+// Holding D (-X on Side A) must rotate body right (bodyPivotYaw < -0.9) & extend right leg RIGHT;
+// Holding A (+X on Side A) must rotate body left (bodyPivotYaw > 0.9) & extend right leg LEFT!
+{
+  const runLatLunge = (vx: number, label: string) => {
+    const ctrl = new AnimationController();
+    const sim = makeSim({
+      animState: 'lunge',
+      lungeTimer: PLAYER_PARAMS.LUNGE_DURATION,
+      vel: { x: vx, y: 0, z: 0 },
+    });
+    let peakPivot = 0;
+    let peakLeadWorldX = 0;
+    let minRightThighFwd = 99;
+    for (let i = 0; i < Math.ceil(PLAYER_PARAMS.LUNGE_DURATION / DT); i++) {
+      sim.animTime += DT;
+      const res = ctrl.update(sim, DT, 0, METRICS);
+      sim.lungeTimer = Math.max(0, sim.lungeTimer - DT);
+      assertPoseAnatomical(res.pose, label);
+      if (Math.abs(res.pose.bodyPivotYaw) > Math.abs(peakPivot)) peakPivot = res.pose.bodyPivotYaw;
+      minRightThighFwd = Math.min(minRightThighFwd, res.pose.thighRX);
+      // Transform lead rightFoot local (x, z) through bodyPivotYaw to world relative X!
+      const s = Math.sin(res.pose.bodyPivotYaw);
+      const c = Math.cos(res.pose.bodyPivotYaw);
+      const worldRelX = res.footwork.rightFoot.x * c + res.footwork.rightFoot.z * s;
+      if (Math.abs(worldRelX) > Math.abs(peakLeadWorldX)) peakLeadWorldX = worldRelX;
+    }
+    return { peakPivot, peakLeadWorldX, minRightThighFwd };
+  };
+
+  const rightLunge = runLatLunge(-PLAYER_PARAMS.LUNGE_SPEED, 'TEST 12A Lunge Right (D)');
+  assert.ok(rightLunge.peakPivot < -0.95, `TEST 12A: pressing D should rotate body right (${rightLunge.peakPivot.toFixed(3)})`);
+  assert.ok(rightLunge.peakLeadWorldX < -0.35, `TEST 12A: right leg must step out RIGHT (-X), got ${rightLunge.peakLeadWorldX.toFixed(3)}`);
+  assert.ok(rightLunge.minRightThighFwd < -0.30, `TEST 12A: right thigh must extend toward lunge target (${rightLunge.minRightThighFwd.toFixed(3)})`);
+
+  const leftLunge = runLatLunge(PLAYER_PARAMS.LUNGE_SPEED, 'TEST 12B Lunge Left (A)');
+  assert.ok(leftLunge.peakPivot > 0.95, `TEST 12B: pressing A should rotate body left (${leftLunge.peakPivot.toFixed(3)})`);
+  assert.ok(leftLunge.peakLeadWorldX > 0.35, `TEST 12B: right leg must step out LEFT (+X), got ${leftLunge.peakLeadWorldX.toFixed(3)}`);
+  assert.ok(leftLunge.minRightThighFwd < -0.30, `TEST 12B: right thigh must extend toward left lunge target (${leftLunge.minRightThighFwd.toFixed(3)})`);
+}
+
+// TEST 13: Engine Directional Lunge Physics (D+CTRL moves purely right, A+CTRL moves purely left)
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'p1', name: 'P1', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: DUMMY_LOADOUT },
+    { id: 'p2', name: 'P2', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: DUMMY_LOADOUT },
+  ]);
+  eng.phase = 'rally';
+  eng.shuttle.active = true;
+  eng.shuttle.waitingForServe = false;
+  eng.shuttle.pos = { x: 0, y: 1.5, z: -0.6 }; // shuttle in front, while player intentionally presses D (right)!
+  eng.players[0].pos = { x: 0, y: 0, z: -3.0 };
+  eng.setPlayerInput('p1', {
+    moveX: -1, moveZ: 0, aimX: 0, aimZ: 4,
+    sprint: false, splitStep: false, lunge: true, dive: false, jump: false,
+    shotRequest: null, shotCharge: 0.5, seq: 1,
+  });
+  eng.step(1 / 60);
+  assert.ok(eng.players[0].vel.x < -6.5 && Math.abs(eng.players[0].vel.z) < 0.25,
+    `TEST 13: pressing D+CTRL must lunge purely right even when shuttle is ahead (${JSON.stringify(eng.players[0].vel)})`);
+}
+
+console.log('ALL 13 PROFESSIONAL BADMINTON ANIMATION & BIOMECHANICS TESTS PASSED!');

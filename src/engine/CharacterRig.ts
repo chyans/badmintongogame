@@ -12,6 +12,7 @@ import {
   UPPER_ARM_R_ORDER,
 } from './animation/RacketKinematics.ts';
 import { syncAttireUniforms } from './BadmintonAttire.ts';
+import { syncAppearanceUniforms } from './CharacterAppearance.ts';
 import { buildAutoRiggedInstance, type HumanoidBoneRig } from './HumanoidAutoRig.ts';
 
 export const DEFAULT_CHARACTER_GLB = '/models/characters/promptplay-male-1717.glb';
@@ -347,10 +348,11 @@ export class CharacterRig {
   private tmpTip = new THREE.Vector3();
   private tmpThroat = new THREE.Vector3();
 
-  public onFootstepSqueak?: () => void;
+  public onFootstepSqueak?: (intensity?: number, courtX?: number) => void;
   public onJumpTakeoff?: (pos: Vec3) => void;
   public onLanding?: (pos: Vec3) => void;
   public onDiveStart?: (pos: Vec3) => void;
+  public onLungeStart?: (pos: Vec3) => void;
   public onSwingWhoosh?: (intensity: number, isSmash: boolean) => void;
 
   constructor(scene: THREE.Scene, loadout: CharacterLoadout) {
@@ -529,6 +531,22 @@ export class CharacterRig {
       m.envMapIntensity = 0.38;
       m.needsUpdate = true;
     });
+    rig.outfitMaterials.headSkin?.forEach((m) => {
+      m.color.set('#ffffff');
+      m.emissive.set('#3d281d');
+      m.emissiveIntensity = 0.014;
+      m.roughness = Math.max(m.roughness, 0.68);
+      m.metalness = 0.0;
+      m.envMapIntensity = 0.40;
+      m.needsUpdate = true;
+    });
+    rig.outfitMaterials.eyes?.forEach((m) => {
+      m.color.set('#ffffff');
+      m.roughness = 0.14;
+      m.metalness = 0.0;
+      m.envMapIntensity = 0.85;
+      m.needsUpdate = true;
+    });
     rig.outfitMaterials.hair.forEach((m) => {
       m.roughness = 0.58;
       m.metalness = 0.03;
@@ -541,6 +559,14 @@ export class CharacterRig {
         loadout,
         rig.outfitMaterials.skin,
         rig.outfitMaterials.sweatband
+      );
+    }
+    if (rig.appearanceUniforms) {
+      syncAppearanceUniforms(
+        rig.appearanceUniforms,
+        loadout,
+        rig.outfitMaterials.skin,
+        rig.conformalHair
       );
     }
   }
@@ -725,8 +751,9 @@ export class CharacterRig {
     if (footwork.justJumped) this.onJumpTakeoff?.(sim.pos);
     if (footwork.justLanded) this.onLanding?.(sim.pos);
     if (footwork.justDived) this.onDiveStart?.(sim.pos);
-    if (footwork.footstepImpact && Math.random() < 0.30) {
-      this.onFootstepSqueak?.();
+    if (footwork.justLunged) this.onLungeStart?.(sim.pos);
+    if (footwork.footstepImpact && !footwork.justLunged) {
+      this.onFootstepSqueak?.(footwork.stepIntensity, sim.pos.x);
     }
 
     this.applyPoseToRig();

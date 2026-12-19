@@ -14,6 +14,14 @@ import {
   createAttireUniforms,
   type BadmintonAttireUniforms,
 } from './BadmintonAttire.ts';
+import {
+  applyBadmintonEyeShader,
+  applyBadmintonHeadShader,
+  buildConformalHairSystem,
+  createAppearanceUniforms,
+  type CharacterAppearanceUniforms,
+  type ConformalHairInstance,
+} from './CharacterAppearance.ts';
 
 export interface HumanoidBoneRig {
   root: THREE.Group;
@@ -43,11 +51,17 @@ export interface HumanoidBoneRig {
     bottom: THREE.MeshStandardMaterial[];
     shoes: THREE.MeshStandardMaterial[];
     skin: THREE.MeshStandardMaterial[];
+    headSkin?: THREE.MeshStandardMaterial[];
+    eyes?: THREE.MeshStandardMaterial[];
     hair: THREE.MeshStandardMaterial[];
     sweatband: THREE.MeshStandardMaterial[];
   };
   /** Live per-player shader uniforms for authentic BWF badminton attire */
   attireUniforms?: BadmintonAttireUniforms;
+  /** Live per-player shader uniforms for customizable facial features, facial hair & eyes */
+  appearanceUniforms?: CharacterAppearanceUniforms;
+  /** Skull-conformal multi-style 3D hair instance attached to Head bone */
+  conformalHair?: ConformalHairInstance;
   /** True when the skeleton bind pose has arms outstretched horizontally (T-pose) */
   isTPose: boolean;
   /** Native hip position in normalized 1.80m character units */
@@ -587,17 +601,24 @@ export function buildAutoRiggedInstance(
   const skeleton = new THREE.Skeleton(boneArray);
 
   const attireUniforms = createAttireUniforms();
+  const appearanceUniforms = createAppearanceUniforms();
   const outfitMaterials = {
     top: [] as THREE.MeshStandardMaterial[],
     bottom: [] as THREE.MeshStandardMaterial[],
     shoes: [] as THREE.MeshStandardMaterial[],
     skin: [] as THREE.MeshStandardMaterial[],
+    headSkin: [] as THREE.MeshStandardMaterial[],
+    eyes: [] as THREE.MeshStandardMaterial[],
     hair: [] as THREE.MeshStandardMaterial[],
     sweatband: [] as THREE.MeshStandardMaterial[],
   };
+  let headGeometry: THREE.BufferGeometry | undefined;
 
   for (const m of meshes) {
     const lower = m.name.toLowerCase();
+    if (lower.includes('head') && !headGeometry) {
+      headGeometry = m.geometry;
+    }
     // Clone outfit, hair & skin materials per-player for crisp broadcast PBR shading & pro BWF attire
     const cloneMat = (mat: THREE.Material): THREE.Material => {
       const c = mat.clone();
@@ -612,9 +633,15 @@ export function buildAutoRiggedInstance(
         } else if (lower.includes('shoe')) {
           applyBadmintonShoesShader(std, attireUniforms.shoes);
           outfitMaterials.shoes.push(std);
+        } else if (lower.includes('eyeball')) {
+          applyBadmintonEyeShader(std, appearanceUniforms.eyes);
+          outfitMaterials.eyes.push(std);
         } else if (lower.includes('hair')) {
           outfitMaterials.hair.push(std);
-        } else if (lower.includes('body') || lower.includes('head')) {
+        } else if (lower.includes('head')) {
+          applyBadmintonHeadShader(std, appearanceUniforms.head);
+          outfitMaterials.headSkin.push(std);
+        } else if (lower.includes('body')) {
           outfitMaterials.skin.push(std);
         }
       }
@@ -635,6 +662,12 @@ export function buildAutoRiggedInstance(
     skinned.frustumCulled = false; // animated skinned bounding sphere can shift during dives/jumps
     rigContainer.add(skinned);
     skinned.bind(skeleton);
+  }
+
+  // Attach skull-conformal multi-style 3D hair directly to Head bone so it moves rigidly with head rotations
+  const conformalHair = buildConformalHairSystem(headGeometry, nativeH, joints.head);
+  if (conformalHair) {
+    head.add(conformalHair.root);
   }
 
   // Mount snug pro terry-cloth wrist sweatband onto racket forearm (foreArmR)
@@ -684,6 +717,8 @@ export function buildAutoRiggedInstance(
     racketMount,
     outfitMaterials,
     attireUniforms,
+    appearanceUniforms,
+    conformalHair,
     isTPose: true,
     restHipY: joints.hips.y,
     restHipX: joints.hips.x,

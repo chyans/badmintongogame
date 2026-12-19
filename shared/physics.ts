@@ -102,10 +102,11 @@ export function stepShuttlePhysics(
       );
     }
 
-    // Continuous Net Plane Crossing Check (z = 0)
+    // Continuous Net Plane Crossing & Net Mesh Contact Check (z = 0)
     const crossedZ =
-      (prevZ < 0 && shuttle.pos.z >= 0) ||
-      (prevZ > 0 && shuttle.pos.z <= 0);
+      !shuttle.netFaulted &&
+      ((prevZ < 0 && shuttle.pos.z >= 0) ||
+        (prevZ > 0 && shuttle.pos.z <= 0));
 
     if (crossedZ) {
       const denom = shuttle.pos.z - prevZ;
@@ -129,8 +130,10 @@ export function stepShuttlePhysics(
             shuttle.vel.y = Math.max(shuttle.vel.y * 0.35, 1.05);
             outcome.crossedNet = true;
           } else {
-            // Caught in the net mesh or passed illegally under the net: fault on approaching side
+            // Caught in the net mesh or passed illegally under the net: dead ball fault immediately!
             outcome.hitNetSolid = true;
+            shuttle.inPlay = false;
+            shuttle.netFaulted = true;
             const signBack = prevZ < 0 ? -1 : 1;
             shuttle.pos.x = crossX;
             shuttle.pos.y = crossY;
@@ -139,6 +142,7 @@ export function stepShuttlePhysics(
             shuttle.vel.z = signBack * Math.max(0.45, Math.abs(shuttle.vel.z) * 0.14);
             shuttle.vel.y = -Math.max(0.8, Math.abs(shuttle.vel.y) * 0.25);
             shuttle.tumbleSpin = 0.8;
+            return outcome;
           }
         } else {
           outcome.crossedNet = true;
@@ -146,6 +150,25 @@ export function stepShuttlePhysics(
       } else {
         outcome.crossedNet = true;
       }
+    } else if (
+      !shuttle.netFaulted &&
+      shuttle.inPlay &&
+      shuttle.timeSinceHit > 0.015 &&
+      Math.abs(shuttle.pos.z) <= 0.020 &&
+      Math.abs(shuttle.pos.x) <= COURT.DOUBLES_HALF_WIDTH + 0.06 &&
+      shuttle.pos.y <= netHeightAtX(shuttle.pos.x) - PHYSICS.NET_GRAZE_WINDOW
+    ) {
+      // Cork entered net-cord thickness below the tape without crossing z=0 cleanly -> immediate Net Fault
+      outcome.hitNetSolid = true;
+      shuttle.inPlay = false;
+      shuttle.netFaulted = true;
+      const signBack = prevZ < 0 ? -1 : prevZ > 0 ? 1 : shuttle.lastHitSide === 'A' ? -1 : 1;
+      shuttle.pos.z = signBack * 0.04;
+      shuttle.vel.x *= 0.2;
+      shuttle.vel.z = signBack * Math.max(0.45, Math.abs(shuttle.vel.z) * 0.14);
+      shuttle.vel.y = -Math.max(0.8, Math.abs(shuttle.vel.y) * 0.25);
+      shuttle.tumbleSpin = 0.8;
+      return outcome;
     }
 
     // Floor contact check

@@ -46,15 +46,32 @@ export interface Vec3 {
   z: number;
 }
 
+export type HairStyleId =
+  | 'buzz'
+  | 'crop'
+  | 'quiff'
+  | 'side-part'
+  | 'flow-headband'
+  | 'curly-fade'
+  | 'short'
+  | 'swept';
+
+export type FacialHairStyle = 'clean' | 'stubble' | 'goatee' | 'short_beard';
+
 export interface CharacterLoadout {
   displayName: string;
   countryCode?: string; // 3-letter nation code (e.g. IDN, MAS, DEN, JPN, USA)
   modelUrl?: string; // optional drop-in Meshy/Mixamo .glb URL
   skinTone: string;
+  faceId?: string;
+  eyeColor?: string;
+  facialHair?: FacialHairStyle;
   hairColor: string;
-  hairStyle: 'buzz' | 'short' | 'swept';
+  hairStyle: HairStyleId;
+  outfitId?: string;
   jerseyColor: string;
   shortsColor: string;
+  shoeId?: string;
   shoeColor: string;
   racketId: string;
 }
@@ -140,6 +157,7 @@ export interface PlayerSimState {
   animTime: number;
   /** Which box this player currently occupies for doubles service order */
   doublesBox: CourtBox;
+  ackSeq?: number;
 }
 
 export interface ShuttleSimState {
@@ -157,6 +175,7 @@ export interface ShuttleSimState {
   lastShotType: ShotType | null;
   lastHitSpeedKmh: number;
   clippedNet: boolean;
+  netFaulted?: boolean;
 }
 
 export type RallyPhase =
@@ -266,6 +285,7 @@ export interface MatchWirePlayer {
   animState: CharacterAnimState;
   animTime: number;
   doublesBox: CourtBox;
+  ackSeq?: number;
 }
 
 export interface MatchWireSnapshot {
@@ -281,7 +301,7 @@ export interface MatchWireSnapshot {
   players: MatchWirePlayer[];
   shuttle: ShuttleSimState;
   score: ScoreState;
-  lastEvent: MatchEvent | null;
+  lastEvent?: MatchEvent | null;
 }
 
 export interface ServerPerfStats {

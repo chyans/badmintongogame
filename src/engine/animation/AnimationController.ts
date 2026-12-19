@@ -93,6 +93,16 @@ export class AnimationController {
   private lastSwingWasAirborne = false;
   private recoveryTailWeight = 0;
 
+  // Reusable per-frame scratch state (zero per-frame heap allocations)
+  private readonly targetPose: FullPose = clonePose(READY_POSE);
+  private readonly shotCtxScratch: ShotContext = {
+    localVelFwd: 0,
+    localVelRight: 0,
+    horizSpeed: 0,
+    wasAirborneSmash: false,
+    incomingFastSmash: 0,
+  };
+
   public reset(): void {
     Object.assign(this.pose, READY_POSE);
     Object.assign(this.poseVel, createZeroVelPose());
@@ -112,7 +122,8 @@ export class AnimationController {
     shuttle?: ShuttleSimState
   ): AnimationStepResult {
     const safeDt = Math.max(0.001, Math.min(0.05, dt));
-    const target: FullPose = clonePose(READY_POSE);
+    Object.assign(this.targetPose, READY_POSE);
+    const target = this.targetPose;
 
     // ------------------------------------------------------------------
     // LAYER 1: World-Locked 6-Corner Badminton Footwork & Reactive Split-Step
@@ -138,13 +149,12 @@ export class AnimationController {
       incomingFastSmash = smoothstep(18, 29, spd) * smoothstep(2.2, -1.5, shuttle.vel.y);
     }
 
-    const shotCtx: ShotContext = {
-      localVelFwd: fw.localVelFwd,
-      localVelRight: fw.localVelRight,
-      horizSpeed: fw.horizSpeed,
-      wasAirborneSmash: !sim.grounded || fw.wasAirborneSmash,
-      incomingFastSmash,
-    };
+    const shotCtx = this.shotCtxScratch;
+    shotCtx.localVelFwd = fw.localVelFwd;
+    shotCtx.localVelRight = fw.localVelRight;
+    shotCtx.horizSpeed = fw.horizSpeed;
+    shotCtx.wasAirborneSmash = !sim.grounded || fw.wasAirborneSmash;
+    shotCtx.incomingFastSmash = incomingFastSmash;
 
     const staminaFreshness = smoothstep(0.05, 0.75, clamp(sim.stamina / 100, 0, 1));
 
@@ -155,7 +165,8 @@ export class AnimationController {
     if (swingActive) {
       this.lastSwingKind = sim.swingKind;
       this.lastSwingWasAirborne = shotCtx.wasAirborneSmash;
-      this.recoveryTailWeight = 0.70;
+      this.recoveryTailWeight =
+        sim.swingKind === 'swing_smash' && shotCtx.wasAirborneSmash ? 0.88 : 0.76;
 
       const shotLayer = evaluateShotChoreography(sim, shotCtx, metrics);
 
@@ -167,7 +178,7 @@ export class AnimationController {
           blendChannelsInto(target, shotLayer.pose, PELVIS_CHANNELS, shotLayer.pelvisWeight);
         }
         if (shotLayer.airborneLegPose && !sim.grounded) {
-          blendChannelsInto(target, shotLayer.airborneLegPose, AIRBORNE_LEG_CHANNELS, 0.94);
+          blendChannelsInto(target, shotLayer.airborneLegPose, AIRBORNE_LEG_CHANNELS, 0.96);
         }
         if (shotLayer.footOverrideWeight > 0.01 && sim.grounded && sim.diveTimer <= 0 && sim.lungeTimer <= 0) {
           if (shotLayer.rightFootOverride) {
@@ -187,20 +198,23 @@ export class AnimationController {
         blendChannelsInto(target, prepLayer.pose, PELVIS_CHANNELS, prepLayer.pelvisWeight);
       }
     } else if (this.recoveryTailWeight > 0.005 && this.lastSwingKind) {
-      // Shot-aware & stamina-coupled exponential follow-through carry (zero snapping into run/ready!)
-      const recDecay = lerp(9.5, 14.5, staminaFreshness);
+      // Shot-aware & stamina-coupled exponential follow-through carry (smooth landing slash, zero snapping!)
+      const isSmashTail = this.lastSwingKind === 'swing_smash';
+      const recDecay = isSmashTail
+        ? lerp(6.8, 9.6, staminaFreshness)
+        : lerp(9.0, 13.5, staminaFreshness);
       this.recoveryTailWeight *= Math.exp(-safeDt * recDecay);
       const tailLayer = evaluateShotChoreography(
         sim,
         { ...shotCtx, wasAirborneSmash: this.lastSwingWasAirborne },
         metrics,
         this.lastSwingKind,
-        0.92
+        isSmashTail ? 0.78 : 0.88
       );
       if (tailLayer) {
-        blendChannelsInto(target, tailLayer.pose, UPPER_BODY_CHANNELS, this.recoveryTailWeight * 0.65);
-        if (this.lastSwingKind === 'swing_backhand') {
-          blendChannelsInto(target, tailLayer.pose, PELVIS_CHANNELS, this.recoveryTailWeight * 0.50);
+        blendChannelsInto(target, tailLayer.pose, UPPER_BODY_CHANNELS, this.recoveryTailWeight * 0.72);
+        if (this.lastSwingKind === 'swing_backhand' || isSmashTail) {
+          blendChannelsInto(target, tailLayer.pose, PELVIS_CHANNELS, this.recoveryTailWeight * 0.54);
         }
       }
     } else {
@@ -236,11 +250,11 @@ export class AnimationController {
     clampAnatomicalPose(target);
 
     const fatigueSpringScale = lerp(0.84, 1.0, staminaFreshness);
-    const racketOmega = (swingActive ? 40 : 21) * fatigueSpringScale;
-    const upperOmega = (swingActive ? 31 : 19) * fatigueSpringScale;
+    const racketOmega = (swingActive ? 68 : 24) * fatigueSpringScale;
+    const upperOmega = (swingActive ? 35 : 20) * fatigueSpringScale;
     const lowerOmega =
-      (sim.diveTimer > 0 || sim.lungeTimer > 0 || fw.horizSpeed > 1.2 || fw.brakingIntensity > 0.3
-        ? 26
+      (!sim.grounded || swingActive || sim.diveTimer > 0 || sim.lungeTimer > 0 || fw.horizSpeed > 1.2 || fw.brakingIntensity > 0.3
+        ? 34
         : 20) * fatigueSpringScale;
 
     for (const k of POSE_CHANNELS) {

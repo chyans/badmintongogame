@@ -1,4 +1,5 @@
-import type { MatchSnapshot } from '@shared/types.ts';
+import type { MatchSnapshot, PlayerSimState, ShuttleSimState } from '@shared/types.ts';
+import { interpolateSnapshots } from './SnapshotInterpolator.ts';
 
 export type ReplayCameraAngle = 'broadcast_side' | 'low_smash' | 'overhead';
 
@@ -13,16 +14,15 @@ export interface ReplayStatus {
 
 /**
  * Lightweight 60Hz ring-buffer Instant Replay recorder & playback controller.
- * Captures the last ~6.5 seconds of real MatchSnapshot frames during rallies
- * and replays impressive points in slow-motion from alternate broadcast angles
- * without altering gameplay physics or delaying normal play.
+ * Captures 60Hz MatchSnapshot frames, aligns pre-impact racket windup so the racket
+ * visibly meets the cork BEFORE shuttle acceleration in slow-motion, and smoothly
+ * interpolates sub-frames for broadcast 0.25x-1.0x slow-motion playback.
  */
 export class ReplaySystem {
-  private readonly maxFrames = 195; // ~6.5s at 30Hz (half memory & GC vs 60Hz deep cloning)
+  private readonly maxFrames = 270; // 4.5s at full 60Hz
   private liveBuffer: MatchSnapshot[] = [];
   private clip: MatchSnapshot[] = [];
   private clipLabel = 'INSTANT REPLAY';
-  private recordTickToggle = false;
 
   public active = false;
   public playing = true;
@@ -31,6 +31,24 @@ export class ReplaySystem {
   private frameCursor = 0;
   private lastPointEventId = -1;
 
+  private scratchPlayers: PlayerSimState[] = [];
+  private scratchShuttle: ShuttleSimState = {
+    pos: { x: 0, y: 0, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    dir: { x: 0, y: 0, z: 1 },
+    active: false,
+    inPlay: false,
+    waitingForServe: true,
+    isServeShot: false,
+    timeSinceHit: 0,
+    tumbleSpin: 0,
+    lastHitBy: null,
+    lastHitSide: null,
+    lastShotType: null,
+    lastHitSpeedKmh: 0,
+    clippedNet: false,
+  };
+
   public reset(): void {
     this.liveBuffer = [];
     this.clip = [];
@@ -38,7 +56,7 @@ export class ReplaySystem {
     this.playing = true;
     this.frameCursor = 0;
     this.lastPointEventId = -1;
-    this.recordTickToggle = false;
+    this.scratchPlayers = [];
   }
 
   private cloneSnapshotLight(snap: MatchSnapshot): MatchSnapshot {
@@ -68,9 +86,9 @@ export class ReplaySystem {
   public record(snap: MatchSnapshot): string | null {
     if (this.active) return null;
 
-    if (snap.phase === 'pre_serve' && this.liveBuffer.length > 15 && snap.rallyShots === 0) {
-      // Keep only the last 15 pre-serve frames (~0.5s) so clips start right around serve action
-      this.liveBuffer = this.liveBuffer.slice(-15);
+    if (snap.phase === 'pre_serve' && this.liveBuffer.length > 26 && snap.rallyShots === 0) {
+      // Keep ~0.43s pre-serve buffer so clips start cleanly right around serve windup
+      this.liveBuffer = this.liveBuffer.slice(-26);
     }
 
     const ev = snap.lastEvent;
@@ -82,21 +100,18 @@ export class ReplaySystem {
         ev?.type === 'game_won' ||
         ev?.type === 'match_won');
 
-    // Record at 30Hz (plus always capture point-ending event frames)
-    this.recordTickToggle = !this.recordTickToggle;
-    if (this.recordTickToggle || isPointEnd) {
-      this.liveBuffer.push(this.cloneSnapshotLight(snap));
-      if (this.liveBuffer.length > this.maxFrames + 30) {
-        // Trim in batches of 30 instead of O(N) shift() every single frame!
-        this.liveBuffer = this.liveBuffer.slice(-this.maxFrames);
-      }
+    // Record full 60Hz physics snapshots so slow-motion replay captures exact racket-to-cork contact
+    this.liveBuffer.push(this.cloneSnapshotLight(snap));
+    if (this.liveBuffer.length > this.maxFrames + 30) {
+      this.liveBuffer = this.liveBuffer.slice(-this.maxFrames);
     }
 
     if (ev && isPointEnd) {
       this.lastPointEventId = ev.id;
-      if (this.liveBuffer.length >= 14) {
-        // Freeze the last ~4.5 seconds of action as the replayable clip
-        this.clip = this.liveBuffer.slice(-135);
+      if (this.liveBuffer.length >= 24) {
+        // Freeze the last 4.0s of 60Hz action and synchronize pre-contact swing windups
+        this.clip = this.liveBuffer.slice(-240);
+        this.synchronizeReplayContacts(this.clip);
         const topSpd = Math.max(...this.clip.map((f) => f.shuttle.lastHitSpeedKmh));
         const isHighlight =
           ev.type === 'game_won' ||
@@ -119,8 +134,60 @@ export class ReplaySystem {
     return null;
   }
 
+  /**
+   * Ensures every hit in the locked replay clip has a crisp pre-impact backswing leading into
+   * contact at frame `k` (`prog ~ 0.34`), so slow-motion playback clearly shows racket meeting cork
+   * FIRST before the shuttle launches off the strings.
+   */
+  private synchronizeReplayContacts(clip: MatchSnapshot[]): void {
+    let prevEventId = -1;
+    for (let k = 1; k < clip.length; k++) {
+      const f = clip[k];
+      const ev = f.lastEvent;
+      const isHitFrame =
+        (ev && ev.type === 'hit' && ev.id !== prevEventId) ||
+        (f.shuttle.active &&
+          f.shuttle.lastHitBy !== null &&
+          f.shuttle.lastHitBy !== clip[k - 1].shuttle.lastHitBy);
+      if (ev) prevEventId = ev.id;
+      if (!isHitFrame) continue;
+
+      const hitterId = f.shuttle.lastHitBy;
+      if (!hitterId) continue;
+      const refPlayer = f.players.find((p) => p.id === hitterId);
+      if (!refPlayer) continue;
+
+      const dur = Math.max(0.24, refPlayer.swingDuration || 0.36);
+      const impactProg = 0.34;
+      const preTicks = 7;
+
+      for (let back = 1; back <= preTicks && k - back >= 0; back++) {
+        const pf = clip[k - back];
+        const pp = pf.players.find((p) => p.id === hitterId);
+        if (!pp) continue;
+        const frac = 1 - back / (preTicks + 1);
+        const prepProg = 0.04 + frac * (impactProg - 0.06);
+        pp.swingKind = refPlayer.swingKind;
+        pp.swingHand = refPlayer.swingHand;
+        pp.swingDuration = dur;
+        pp.swingTimer = dur * (1 - prepProg);
+        pp.swingTarget = { ...f.shuttle.pos };
+      }
+
+      for (let fwd = 0; fwd < 16 && k + fwd < clip.length; fwd++) {
+        const nf = clip[k + fwd];
+        const np = nf.players.find((p) => p.id === hitterId);
+        if (!np) break;
+        if (fwd > 0 && np.swingKind !== refPlayer.swingKind) break;
+        const targetProg = Math.min(0.98, impactProg + (fwd * (1 / 60)) / dur);
+        np.swingDuration = dur;
+        np.swingTimer = Math.max(0.005, dur * (1 - targetProg));
+      }
+    }
+  }
+
   public hasClip(): boolean {
-    return this.clip.length >= 14;
+    return this.clip.length >= 24;
   }
 
   public start(): boolean {
@@ -158,13 +225,24 @@ export class ReplaySystem {
   public step(dt: number): MatchSnapshot | null {
     if (!this.active || this.clip.length === 0) return null;
     if (this.playing) {
-      this.frameCursor += dt * 30 * this.speed;
+      this.frameCursor += dt * 60 * this.speed;
       if (this.frameCursor >= this.clip.length - 1) {
         this.frameCursor = 0; // loop smoothly until user clicks Return to Live
       }
     }
-    const idx = Math.max(0, Math.min(this.clip.length - 1, Math.floor(this.frameCursor)));
-    return this.clip[idx];
+    const i0 = Math.max(0, Math.min(this.clip.length - 1, Math.floor(this.frameCursor)));
+    const i1 = Math.min(this.clip.length - 1, i0 + 1);
+    const alpha = Math.max(0, Math.min(1, this.frameCursor - i0));
+    if (i0 === i1 || alpha < 0.001) {
+      return this.clip[i0];
+    }
+    return interpolateSnapshots(
+      this.clip[i0],
+      this.clip[i1],
+      alpha,
+      this.scratchPlayers,
+      this.scratchShuttle
+    );
   }
 
   public getStatus(): ReplayStatus {

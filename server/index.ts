@@ -1,11 +1,19 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
-import { RACKET_CATALOG } from '../shared/constants.ts';
+import {
+  EYE_COLOR_CATALOG,
+  FACE_CATALOG,
+  HAIR_CATALOG,
+  OUTFIT_CATALOG,
+  RACKET_CATALOG,
+  SHOE_CATALOG,
+} from '../shared/constants.ts';
 import { getCountryByCode } from '../shared/countries.ts';
 import { AuthStore } from './authStore.ts';
 import {
@@ -50,6 +58,8 @@ interface PartyRoom {
   engine: BadmintonMatchEngine | null;
   loopHandle: ReturnType<typeof setInterval> | null;
   actualTickHz: number;
+  lastAckSeq: Map<string, number>;
+  lastSentEventId: number;
 }
 
 const clients = new Map<string, ConnectedClient>();
@@ -78,9 +88,26 @@ function sanitizeHex(val: unknown, fallback: string): string {
 }
 
 export function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined, fallbackName = 'Player'): CharacterLoadout {
-  const validHair = raw?.hairStyle === 'buzz' || raw?.hairStyle === 'short' || raw?.hairStyle === 'swept'
-    ? raw.hairStyle
-    : 'short';
+  const rawHair = raw?.hairStyle;
+  const validHair =
+    HAIR_CATALOG.some((h) => h.id === rawHair) || rawHair === 'short' || rawHair === 'swept'
+      ? rawHair!
+      : 'quiff';
+  const validFace = FACE_CATALOG.some((f) => f.id === raw?.faceId)
+    ? raw!.faceId!
+    : FACE_CATALOG[0].id;
+  const validFacialHair =
+    raw?.facialHair === 'clean' ||
+    raw?.facialHair === 'stubble' ||
+    raw?.facialHair === 'goatee' ||
+    raw?.facialHair === 'short_beard'
+      ? raw.facialHair
+      : 'clean';
+  const validOutfit = OUTFIT_CATALOG.some((o) => o.id === raw?.outfitId)
+    ? raw!.outfitId!
+    : undefined;
+  const matchedShoe = SHOE_CATALOG.find((s) => s.id === raw?.shoeId);
+  const validShoe = matchedShoe?.id;
   const validRacket = RACKET_CATALOG.some((r) => r.id === raw?.racketId)
     ? raw!.racketId!
     : RACKET_CATALOG[0].id;
@@ -92,11 +119,16 @@ export function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined, fall
     displayName: cleanName || fallbackName,
     countryCode: getCountryByCode(raw?.countryCode).code,
     skinTone: sanitizeHex(raw?.skinTone, '#e0a984'),
-    hairColor: sanitizeHex(raw?.hairColor, '#18181b'),
+    faceId: validFace,
+    eyeColor: sanitizeHex(raw?.eyeColor, EYE_COLOR_CATALOG[0].hex),
+    facialHair: validFacialHair,
+    hairColor: sanitizeHex(raw?.hairColor, '#17181c'),
     hairStyle: validHair,
-    jerseyColor: sanitizeHex(raw?.jerseyColor, '#1d4ed8'),
+    ...(validOutfit ? { outfitId: validOutfit } : {}),
+    jerseyColor: sanitizeHex(raw?.jerseyColor, '#1646b8'),
     shortsColor: sanitizeHex(raw?.shortsColor, '#0f172a'),
-    shoeColor: sanitizeHex(raw?.shoeColor, '#f8fafc'),
+    ...(validShoe ? { shoeId: validShoe } : {}),
+    shoeColor: sanitizeHex(raw?.shoeColor, matchedShoe?.upperColor ?? '#f1f5f9'),
     racketId: validRacket,
   };
 }
@@ -115,88 +147,106 @@ function send(ws: WebSocket, msg: ServerToClientMessage): void {
   }
 }
 
-const q4 = (n: number): number => Math.round(n * 10000) / 10000;
+const q3 = (n: number): number => Math.round(n * 1000) / 1000;
 
 function serializeWireSnapshot(
   snap: MatchSnapshot,
   viewerSide: TeamSide | undefined,
-  serverTimeMs: number
+  serverTimeMs: number,
+  ackSeqs: Map<string, number>,
+  includeEvent: boolean
 ): MatchWireSnapshot {
-  const players: MatchWirePlayer[] = snap.players.map((p) => {
+  const players: MatchWirePlayer[] = new Array(snap.players.length);
+  for (let i = 0; i < snap.players.length; i++) {
+    const p = snap.players[i];
     const hideOppSecret = Boolean(viewerSide && p.side !== viewerSide);
-    return {
+    const ack = !p.isAI ? ackSeqs.get(p.id) : undefined;
+    players[i] = {
       id: p.id,
-      pos: { x: q4(p.pos.x), y: q4(p.pos.y), z: q4(p.pos.z) },
-      vel: { x: q4(p.vel.x), y: q4(p.vel.y), z: q4(p.vel.z) },
-      facingYaw: q4(p.facingYaw),
-      stamina: hideOppSecret ? 100 : q4(p.stamina),
+      pos: { x: q3(p.pos.x), y: q3(p.pos.y), z: q3(p.pos.z) },
+      vel: { x: q3(p.vel.x), y: q3(p.vel.y), z: q3(p.vel.z) },
+      facingYaw: q3(p.facingYaw),
+      stamina: hideOppSecret ? 100 : q3(p.stamina),
       staminaTier: hideOppSecret ? 'fresh' : p.staminaTier,
       grounded: p.grounded,
       chargeActive: hideOppSecret ? false : p.chargeActive,
       chargeShotType: hideOppSecret ? null : p.chargeShotType,
-      chargeHoldTime: hideOppSecret ? 0 : q4(p.chargeHoldTime),
-      chargeLevel: hideOppSecret ? 0 : q4(p.chargeLevel),
+      chargeHoldTime: hideOppSecret ? 0 : q3(p.chargeHoldTime),
+      chargeLevel: hideOppSecret ? 0 : q3(p.chargeLevel),
       chargeZone: hideOppSecret ? 'low' : p.chargeZone,
-      lastReleaseCharge: q4(p.lastReleaseCharge),
+      lastReleaseCharge: q3(p.lastReleaseCharge),
       lastReleaseZone: p.lastReleaseZone,
       lastReleaseShotType: p.lastReleaseShotType,
       lastReleasePerfect: p.lastReleasePerfect,
-      lastReleaseTimer: hideOppSecret ? 0 : q4(p.lastReleaseTimer),
-      splitStepTimer: q4(p.splitStepTimer),
-      splitStepBoostTimer: q4(p.splitStepBoostTimer),
-      splitStepCooldown: q4(p.splitStepCooldown),
-      lungeTimer: q4(p.lungeTimer),
-      diveTimer: q4(p.diveTimer),
-      diveCooldown: q4(p.diveCooldown),
-      fatigueTimer: q4(p.fatigueTimer),
-      swingTimer: q4(p.swingTimer),
-      swingDuration: q4(p.swingDuration),
+      lastReleaseTimer: hideOppSecret ? 0 : q3(p.lastReleaseTimer),
+      splitStepTimer: q3(p.splitStepTimer),
+      splitStepBoostTimer: q3(p.splitStepBoostTimer),
+      splitStepCooldown: q3(p.splitStepCooldown),
+      lungeTimer: q3(p.lungeTimer),
+      diveTimer: q3(p.diveTimer),
+      diveCooldown: q3(p.diveCooldown),
+      fatigueTimer: q3(p.fatigueTimer),
+      swingTimer: q3(p.swingTimer),
+      swingDuration: q3(p.swingDuration),
       swingKind: p.swingKind,
       swingHand: p.swingHand,
-      swingTarget: { x: q4(p.swingTarget.x), y: q4(p.swingTarget.y), z: q4(p.swingTarget.z) },
+      swingTarget: { x: q3(p.swingTarget.x), y: q3(p.swingTarget.y), z: q3(p.swingTarget.z) },
       animState: p.animState,
-      animTime: q4(p.animTime),
+      animTime: q3(p.animTime),
       doublesBox: p.doublesBox,
+      ...(ack !== undefined ? { ackSeq: ack } : {}),
     };
-  });
+  }
 
   return {
     tick: snap.tick,
-    time: q4(snap.time),
+    time: q3(snap.time),
     serverTimeMs,
     format: snap.format,
     phase: snap.phase,
-    phaseTimer: q4(snap.phaseTimer),
+    phaseTimer: q3(snap.phaseTimer),
     rallyShots: snap.rallyShots,
     longestRally: snap.longestRally,
     fastestSmashKmh: snap.fastestSmashKmh,
     players,
     shuttle: {
       ...snap.shuttle,
-      pos: { x: q4(snap.shuttle.pos.x), y: q4(snap.shuttle.pos.y), z: q4(snap.shuttle.pos.z) },
-      vel: { x: q4(snap.shuttle.vel.x), y: q4(snap.shuttle.vel.y), z: q4(snap.shuttle.vel.z) },
-      dir: { x: q4(snap.shuttle.dir.x), y: q4(snap.shuttle.dir.y), z: q4(snap.shuttle.dir.z) },
-      timeSinceHit: q4(snap.shuttle.timeSinceHit),
-      tumbleSpin: q4(snap.shuttle.tumbleSpin),
+      pos: { x: q3(snap.shuttle.pos.x), y: q3(snap.shuttle.pos.y), z: q3(snap.shuttle.pos.z) },
+      vel: { x: q3(snap.shuttle.vel.x), y: q3(snap.shuttle.vel.y), z: q3(snap.shuttle.vel.z) },
+      dir: { x: q3(snap.shuttle.dir.x), y: q3(snap.shuttle.dir.y), z: q3(snap.shuttle.dir.z) },
+      timeSinceHit: q3(snap.shuttle.timeSinceHit),
+      tumbleSpin: q3(snap.shuttle.tumbleSpin),
     },
     score: snap.score,
-    lastEvent: snap.lastEvent,
+    ...(includeEvent ? { lastEvent: snap.lastEvent } : {}),
   };
 }
 
-function broadcastRoomWireSnapshot(room: PartyRoom, snap: MatchSnapshot): void {
+function broadcastRoomWireSnapshot(
+  room: PartyRoom,
+  snap: MatchSnapshot,
+  criticalEvent = false
+): void {
   const serverTimeMs = Date.now();
+  const curEventId = snap.lastEvent?.id ?? -1;
+  const includeEvent =
+    criticalEvent || curEventId !== room.lastSentEventId || snap.phase === 'match_over';
+  if (includeEvent) {
+    room.lastSentEventId = curEventId;
+  }
   // Encode at most 2 JSON strings per tick (Team A view + Team B view) instead of N per-client copies!
   let encodedA: string | null = null;
   let encodedB: string | null = null;
   for (const [memberId, member] of room.members.entries()) {
     const c = clients.get(memberId);
     if (!c || c.ws.readyState !== WebSocket.OPEN) continue;
+    // Skip redundant intermediate ticks if client's socket is temporarily congested
+    if (!includeEvent && c.ws.bufferedAmount > 24576) continue;
     if (member.side === 'A') {
       if (!encodedA) {
         encodedA = JSON.stringify({
           type: 'match_wire_snapshot',
-          snapshot: serializeWireSnapshot(snap, 'A', serverTimeMs),
+          snapshot: serializeWireSnapshot(snap, 'A', serverTimeMs, room.lastAckSeq, includeEvent),
         } satisfies ServerToClientMessage);
       }
       sendRaw(c.ws, encodedA);
@@ -204,7 +254,7 @@ function broadcastRoomWireSnapshot(room: PartyRoom, snap: MatchSnapshot): void {
       if (!encodedB) {
         encodedB = JSON.stringify({
           type: 'match_wire_snapshot',
-          snapshot: serializeWireSnapshot(snap, 'B', serverTimeMs),
+          snapshot: serializeWireSnapshot(snap, 'B', serverTimeMs, room.lastAckSeq, includeEvent),
         } satisfies ServerToClientMessage);
       }
       sendRaw(c.ws, encodedB);
@@ -362,6 +412,8 @@ function startRoomMatch(room: PartyRoom): string | null {
   }
 
   stopRoomMatch(room);
+  room.lastAckSeq.clear();
+  room.lastSentEventId = -2;
   room.engine = new BadmintonMatchEngine(room.format, slots);
 
   const playersMeta: PlayerWireMeta[] = room.engine.players.map((p) => ({
@@ -387,11 +439,13 @@ function startRoomMatch(room: PartyRoom): string | null {
   }
   broadcastParty(room);
 
-  // Send initial frame immediately so clients don't wait 33ms for tick 2
-  broadcastRoomWireSnapshot(room, room.engine.getSnapshot());
+  // Send initial frame immediately so clients don't wait for the first interval wake
+  broadcastRoomWireSnapshot(room, room.engine.getSnapshot(), true);
 
   let stepCount = 0;
   let lastBroadcastEventId = room.engine.lastEvent?.id ?? -1;
+  let lastBroadcastPhase = room.engine.phase;
+  const prevSwingTimers = room.engine.players.map((p) => p.swingTimer);
   const tickRateHz = 60;
   const dt = 1 / tickRateHz;
   const FIXED_STEP_NS = 16_666_667n;
@@ -412,6 +466,7 @@ function startRoomMatch(room: PartyRoom): string | null {
 
     let stepsThisWake = 0;
     let mustBroadcast = false;
+    let criticalEvent = false;
     while (accumNs >= FIXED_STEP_NS && stepsThisWake < 4) {
       accumNs -= FIXED_STEP_NS;
       stepsThisWake += 1;
@@ -420,11 +475,30 @@ function startRoomMatch(room: PartyRoom): string | null {
       tickRateWindowCount += 1;
 
       const curEventId = room.engine.lastEvent?.id ?? -1;
-      if (curEventId !== lastBroadcastEventId) {
-        lastBroadcastEventId = curEventId;
-        mustBroadcast = true;
+      let swingOnset = false;
+      for (let i = 0; i < room.engine.players.length; i++) {
+        const curSw = room.engine.players[i].swingTimer;
+        if (curSw > prevSwingTimers[i] + 0.04) swingOnset = true;
+        prevSwingTimers[i] = curSw;
       }
-      if (stepCount % 2 === 0 || room.engine.phase === 'match_over') {
+
+      if (
+        curEventId !== lastBroadcastEventId ||
+        room.engine.phase !== lastBroadcastPhase ||
+        swingOnset
+      ) {
+        lastBroadcastEventId = curEventId;
+        lastBroadcastPhase = room.engine.phase;
+        mustBroadcast = true;
+        criticalEvent = true;
+      }
+      const isActivePlay =
+        room.engine.phase === 'rally' ||
+        room.engine.phase === 'serve_flight' ||
+        room.engine.phase === 'pre_serve';
+      // 30Hz steady-state network sync + 0ms immediate flush on hits/swings/phase changes:
+      // halves Render 0.5-CPU load & cellular jitter while keeping hit feedback instant!
+      if ((isActivePlay && stepCount % 2 === 0) || stepCount % 6 === 0 || room.engine.phase === 'match_over') {
         mustBroadcast = true;
       }
       if (room.engine.phase === 'match_over') break;
@@ -439,12 +513,12 @@ function startRoomMatch(room: PartyRoom): string | null {
     }
 
     if (mustBroadcast) {
-      broadcastRoomWireSnapshot(room, room.engine.getSnapshot());
+      broadcastRoomWireSnapshot(room, room.engine.getSnapshot(), criticalEvent);
     }
     if (room.engine.phase === 'match_over') {
       stopRoomLoopOnly(room);
     }
-  }, 8);
+  }, 16);
 
   return null;
 }
@@ -478,6 +552,60 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
+const GZ_CACHE_DIR = path.join(os.tmpdir(), 'badmintongo-gz-cache');
+const gzBuildInFlight = new Map<string, Promise<string>>();
+
+function getOrBuildGzCache(filePath: string, size: number, mtimeMs: number): string | null {
+  try {
+    fs.mkdirSync(GZ_CACHE_DIR, { recursive: true });
+    const safeName = `${path.basename(filePath)}.${size}.${Math.floor(mtimeMs)}.gz`;
+    const cachedPath = path.join(GZ_CACHE_DIR, safeName);
+    if (fs.existsSync(cachedPath)) return cachedPath;
+    if (!gzBuildInFlight.has(cachedPath)) {
+      const p = new Promise<string>((resolve) => {
+        const tmpPath = `${cachedPath}.${process.pid}.tmp`;
+        const inp = fs.createReadStream(filePath);
+        const gz = zlib.createGzip({ level: 4 });
+        const out = fs.createWriteStream(tmpPath);
+        const cleanup = () => {
+          gzBuildInFlight.delete(cachedPath);
+          try {
+            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+          } catch {
+            // ignore
+          }
+        };
+        inp.on('error', () => {
+          cleanup();
+          resolve('');
+        });
+        gz.on('error', () => {
+          cleanup();
+          resolve('');
+        });
+        out.on('error', () => {
+          cleanup();
+          resolve('');
+        });
+        out.on('finish', () => {
+          try {
+            fs.renameSync(tmpPath, cachedPath);
+          } catch {
+            // ignore concurrent rename
+          }
+          gzBuildInFlight.delete(cachedPath);
+          resolve(cachedPath);
+        });
+        inp.pipe(gz).pipe(out);
+      });
+      gzBuildInFlight.set(cachedPath, p);
+    }
+  } catch {
+    // fallback to live gzip stream
+  }
+  return null;
+}
+
 function tryServeDistFile(
   urlPath: string,
   req: http.IncomingMessage,
@@ -500,6 +628,14 @@ function tryServeDistFile(
     if (!fs.existsSync(filePath)) return false;
   }
 
+  const stat = fs.statSync(filePath);
+  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ETag: etag, Vary: 'Accept-Encoding' });
+    res.end();
+    return true;
+  }
+
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
   const cacheControl =
@@ -511,16 +647,21 @@ function tryServeDistFile(
 
   const acceptEnc = String(req.headers['accept-encoding'] || '');
   const shouldGzip = COMPRESSIBLE_EXTS.has(ext) && /\bgzip\b/i.test(acceptEnc);
+  const cachedGzPath = shouldGzip ? getOrBuildGzCache(filePath, stat.size, stat.mtimeMs) : null;
 
   const headers: Record<string, string | number> = {
     'Content-Type': mime,
     'Cache-Control': cacheControl,
+    ETag: etag,
     Vary: 'Accept-Encoding',
   };
   if (shouldGzip) {
     headers['Content-Encoding'] = 'gzip';
+    if (cachedGzPath) {
+      headers['Content-Length'] = fs.statSync(cachedGzPath).size;
+    }
   } else {
-    headers['Content-Length'] = fs.statSync(filePath).size;
+    headers['Content-Length'] = stat.size;
   }
 
   res.writeHead(200, headers);
@@ -528,11 +669,12 @@ function tryServeDistFile(
     res.end();
     return true;
   }
-  const stream = fs.createReadStream(filePath);
-  if (shouldGzip) {
-    stream.pipe(zlib.createGzip({ level: 4 })).pipe(res);
+  if (cachedGzPath) {
+    fs.createReadStream(cachedGzPath).pipe(res);
+  } else if (shouldGzip) {
+    fs.createReadStream(filePath).pipe(zlib.createGzip({ level: 4 })).pipe(res);
   } else {
-    stream.pipe(res);
+    fs.createReadStream(filePath).pipe(res);
   }
   return true;
 }
@@ -686,9 +828,10 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  (req.socket as { setNoDelay?: (on: boolean) => void } | undefined)?.setNoDelay?.(true);
   const clientId = `p-${nextClientSeq++}`;
   const client: ConnectedClient = { id: clientId, ws, isAlive: true, partyCode: null };
   clients.set(clientId, client);
@@ -741,6 +884,8 @@ wss.on('connection', (ws) => {
         engine: null,
         loopHandle: null,
         actualTickHz: 0,
+        lastAckSeq: new Map(),
+        lastSentEventId: -2,
       };
       parties.set(code, room);
       client.partyCode = code;
@@ -826,10 +971,11 @@ wss.on('connection', (ws) => {
       broadcastParty(room);
     } else if (msg.type === 'forfeit_match' && room.engine) {
       if (room.engine.forfeitMatch(client.id)) {
-        broadcastRoomWireSnapshot(room, room.engine.getSnapshot());
+        broadcastRoomWireSnapshot(room, room.engine.getSnapshot(), true);
         stopRoomLoopOnly(room);
       }
     } else if (msg.type === 'player_input' && room.engine) {
+      room.lastAckSeq.set(client.id, msg.input.seq);
       // Authoritative fairness: prevent clients from forging arbitrary shotCharge values;
       // server accumulates charge purely from chargingShot hold ticks at 60Hz!
       room.engine.setPlayerInput(client.id, {

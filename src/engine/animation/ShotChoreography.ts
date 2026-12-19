@@ -64,35 +64,46 @@ const ARM_READY: ArmKey = {
 };
 
 const ARM_OVERHEAD_PREP: ArmKey = {
-  armRX: 0.96,
-  armRY: -0.52,
-  armRZ: -1.42,
-  foreRX: -1.50,
-  foreRY: 1.59,
+  armRX: 0.92,
+  armRY: -0.50,
+  armRZ: -1.40,
+  foreRX: -1.46,
+  foreRY: 1.56,
   handRX: -0.05,
-  handRY: 0.36,
+  handRY: 0.34,
+  handRZ: 0.06,
+};
+
+const ARM_SMASH_DROP: ArmKey = {
+  armRX: 1.42,
+  armRY: 0.14,
+  armRZ: -1.46,
+  foreRX: -0.55,
+  foreRY: 1.65,
+  handRX: -0.04,
+  handRY: 0.25,
   handRZ: 0.06,
 };
 
 const ARM_SMASH_IMPACT: ArmKey = {
-  armRX: -0.44,
-  armRY: -0.31,
-  armRZ: -1.48,
-  foreRX: -0.35,
-  foreRY: 0.13,
+  armRX: -0.46,
+  armRY: -0.24,
+  armRZ: -1.52,
+  foreRX: -0.34,
+  foreRY: 0.06,
   handRX: 0.0,
   handRY: -0.01,
   handRZ: 0.06,
 };
 
 const ARM_SMASH_FOLLOW: ArmKey = {
-  armRX: -0.48,
-  armRY: 0.13,
-  armRZ: 0.25,
-  foreRX: 1.23,
-  foreRY: 0.94,
-  handRX: 0.0,
-  handRY: 0.36,
+  armRX: -0.62,
+  armRY: 0.38,
+  armRZ: 0.42,
+  foreRX: 1.12,
+  foreRY: 0.78,
+  handRX: -0.02,
+  handRY: 0.32,
   handRZ: -0.34,
 };
 
@@ -229,36 +240,36 @@ const ARM_LIFT_IMPACT: ArmKey = {
 };
 
 const ARM_BACKHAND_PREP: ArmKey = {
-  armRX: -1.45,
-  armRY: 1.45,
-  armRZ: 0.15,
-  foreRX: -0.09,
-  foreRY: 1.62,
-  handRX: 0.0,
-  handRY: 0.36,
-  handRZ: -0.34,
+  armRX: -1.04,
+  armRY: 1.48,
+  armRZ: -0.26,
+  foreRX: 0.16,
+  foreRY: 1.72,
+  handRX: 0.04,
+  handRY: 0.34,
+  handRZ: -0.24,
 };
 
 const ARM_BACKHAND_IMPACT: ArmKey = {
-  armRX: -1.45,
-  armRY: 1.16,
-  armRZ: -1.26,
+  armRX: -1.36,
+  armRY: 1.08,
+  armRZ: -1.32,
   foreRX: -1.50,
-  foreRY: 0.36,
-  handRX: -0.14,
-  handRY: 0.28,
-  handRZ: 0.34,
+  foreRY: 0.22,
+  handRX: -0.12,
+  handRY: 0.26,
+  handRZ: 0.32,
 };
 
 const ARM_BACKHAND_REBOUND: ArmKey = {
-  armRX: -0.45,
-  armRY: 1.30,
-  armRZ: -0.05,
-  foreRX: -1.21,
-  foreRY: 0.81,
+  armRX: -0.68,
+  armRY: 1.24,
+  armRZ: -0.44,
+  foreRX: -1.12,
+  foreRY: 0.62,
   handRX: 0.0,
-  handRY: 0.27,
-  handRZ: 0.34,
+  handRY: 0.24,
+  handRZ: 0.28,
 };
 
 const ARM_SERVE_WAIT: ArmKey = {
@@ -432,104 +443,156 @@ export function evaluateShotChoreography(
   const defBlockBlend = ctx.incomingFastSmash ?? 0;
 
   // =========================================================================
-  // 1A. JUMP SMASH (Airborne Archer Bow -> Synchronized Skyward Whip -> Scissor-Kick -> Landing)
+  // 1A. PRO JUMP SMASH (Bow-and-Arrow Apex Heel Tuck -> Racket Drop -> Skyward Pronation Whip & Wide Scissor Kick -> Low-Left Slash & Cushioned Landing)
   // =========================================================================
   if (kind === 'swing_smash' && (!sim.grounded || ctx.wasAirborneSmash)) {
     const p: Partial<FullPose> = {};
     const legs: Partial<FullPose> = {};
 
-    if (prog < 0.22) {
-      // Phase 1 (0..22%): Explosive Midair Archer Bow Coil + Tight Double-Knee Tuck
-      const e = easeInOutCubic(prog / 0.22);
-      p.hipYOffset = 0.02;
-      p.hipPitch = lerp(-0.14, -0.22 * staminaScale, e);
-      p.hipYaw = lerp(-0.44, -0.64 * staminaScale, e);
-      p.hipRoll = lerp(0, -0.08, e);
-      p.spinePitch = lerp(-0.16, -0.26 * staminaScale, e);
-      p.spineYaw = lerp(-0.24, -0.38, e);
-      p.spineRoll = lerp(0.06, 0.14, e);
-      p.chestPitch = lerp(-0.20, -0.32 * staminaScale, e);
-      p.chestYaw = lerp(-0.54, -0.82 * staminaScale, e);
-      p.chestRoll = lerp(0.08, 0.16, e);
+    if (prog < 0.18) {
+      // Phase 1 (0..18%): Midair Bow-and-Arrow Trophy Coil + Dual Heel-Kickback Tuck
+      const e = easeInOutCubic(prog / 0.18);
+      p.hipYOffset = 0.03;
+      p.hipPitch = lerp(-0.12, -0.20 * staminaScale, e);
+      p.hipYaw = lerp(-0.36, -0.48 * staminaScale, e);
+      p.hipRoll = lerp(0, -0.06, e);
+      p.spinePitch = lerp(-0.14, -0.22 * staminaScale, e);
+      p.spineYaw = lerp(-0.22, -0.32, e);
+      p.spineRoll = lerp(0.08, 0.12, e);
+      p.chestPitch = lerp(-0.18, -0.26 * staminaScale, e);
+      p.chestYaw = lerp(-0.50, -0.66 * staminaScale, e);
+      p.chestRoll = lerp(0.08, 0.12, e);
 
-      lerpArmInto(p, ARM_READY, ARM_OVERHEAD_PREP, Math.max(0.55, e));
+      lerpArmInto(p, ARM_READY, ARM_OVERHEAD_PREP, Math.max(0.62, e));
 
-      p.armLZ = lerp(READY_POSE.armLZ, 1.18, e);
-      p.armLY = lerp(READY_POSE.armLY, -0.36, e);
-      p.foreLY = lerp(READY_POSE.foreLY, -0.18, e);
+      // Non-racket left arm rises HIGH & forward-left pointing up at the incoming shuttle
+      p.armLX = lerp(-0.12, -0.24, e);
+      p.armLZ = lerp(1.06, 1.24, e);
+      p.armLY = lerp(-0.34, -0.36, e);
+      p.foreLY = lerp(-0.22, -0.18, e);
 
-      legs.thighRX = lerp(-0.48, -0.66 * staminaScale, e);
+      // Both calves tuck cleanly up behind hips (matching video 3.58s-3.71s & 5.92s-6.04s)
+      legs.thighRX = lerp(0.18, 0.44 * staminaScale, e);
       legs.thighRY = -0.14;
-      legs.shinRX = lerp(1.18, 1.56 * staminaScale, e);
-      legs.footRX = lerp(0.36, 0.58, e);
-      legs.thighLX = lerp(0.20, 0.34 * staminaScale, e);
-      legs.thighLY = 0.10;
-      legs.shinLX = lerp(1.02, 1.38 * staminaScale, e);
-      legs.footLX = lerp(0.32, 0.54, e);
-    } else if (prog < 0.42) {
-      // Phase 2 (22..42%): Sequential Kinetic-Chain Unwind + Scissor-Kick + Explosive Overhead Pronation Whip!
-      const k = (prog - 0.22) / 0.20;
-      const hipSnap = easeOutCubic(clamp(k / 0.62, 0, 1));
-      const torsoSnap = easeOutCubic(clamp((k - 0.08) / 0.70, 0, 1));
-      const armWhip = easeOutCubic(clamp((k - 0.12) / 0.88, 0, 1));
-
-      // Explosive tall skyward unwind at apex (hips fire FIRST -> tall chest -> pronation whip!)
-      p.hipYOffset = lerp(0.02, 0.03, hipSnap);
-      p.hipPitch = lerp(-0.22 * staminaScale, 0.04, hipSnap);
-      p.hipYaw = lerp(-0.64 * staminaScale, 0.34, hipSnap);
-      p.hipRoll = lerp(-0.08, 0.08, hipSnap);
-      p.spinePitch = lerp(-0.26 * staminaScale, 0.06, torsoSnap);
-      p.spineYaw = lerp(-0.38, 0.20, torsoSnap);
-      p.spineRoll = lerp(0.14, 0.18 - latBias * 0.08, torsoSnap);
-      p.chestPitch = lerp(-0.32 * staminaScale, 0.08, torsoSnap);
-      p.chestYaw = lerp(-0.82 * staminaScale, 0.30, torsoSnap);
-      p.chestRoll = lerp(0.16, 0.12 - latBias * 0.08, torsoSnap);
-
-      lerpArmInto(p, ARM_OVERHEAD_PREP, ARM_SMASH_IMPACT, armWhip);
-
-      p.armLZ = lerp(1.18, -1.06, torsoSnap);
-      p.armLY = lerp(-0.36, 0.44, torsoSnap);
-      p.foreLY = lerp(-0.18, -1.48, torsoSnap);
-
-      legs.thighRX = lerp(-0.66, -0.58, hipSnap);
-      legs.thighRY = -0.10;
-      legs.shinRX = lerp(1.56, 0.42, hipSnap);
-      legs.footRX = lerp(0.58, 0.10, hipSnap);
-      legs.thighLX = lerp(0.34, 0.54, hipSnap);
+      legs.thighRZ = -0.18;
+      legs.shinRX = lerp(1.38, 1.72 * staminaScale, e);
+      legs.footRX = lerp(0.36, 0.52, e);
+      legs.thighLX = lerp(-0.04, 0.12, e);
       legs.thighLY = 0.12;
-      legs.shinLX = lerp(1.38, 0.56, hipSnap);
-      legs.footLX = lerp(0.54, 0.24, hipSnap);
-    } else if (prog < 0.78) {
-      // Phase 3 (42..78%): Steep Non-Clipping Across-Body Follow-Through + Landing Leg Reach
-      const e = easeOutCubic((prog - 0.42) / 0.36);
-      p.hipYOffset = lerp(0.03, -0.06, e);
-      p.hipPitch = lerp(0.04, 0.22, e);
-      p.hipYaw = lerp(0.34, 0.44, e);
-      p.hipRoll = lerp(0.08, 0.02, e);
-      p.spinePitch = lerp(0.06, 0.22, e);
-      p.spineYaw = lerp(0.20, 0.28, e);
-      p.spineRoll = lerp(0.18, 0.04, e);
+      legs.thighLZ = 0.18;
+      legs.shinLX = lerp(1.30, 1.60 * staminaScale, e);
+      legs.footLX = lerp(0.34, 0.48, e);
+    } else if (prog < 0.27) {
+      // Phase 2A (18..27%): Hip Pre-Fire + Racket Drop Behind Upper Back (External Shoulder Rotation!)
+      const e = easeOutQuad((prog - 0.18) / 0.09);
+      p.hipYOffset = 0.035;
+      p.hipPitch = lerp(-0.20 * staminaScale, -0.10, e);
+      p.hipYaw = lerp(-0.48 * staminaScale, -0.14, e);
+      p.hipRoll = lerp(-0.06, 0.02, e);
+      p.spinePitch = lerp(-0.22 * staminaScale, -0.22 * staminaScale, e);
+      p.spineYaw = lerp(-0.32, -0.16, e);
+      p.spineRoll = lerp(0.12, 0.10, e);
+      p.chestPitch = lerp(-0.26 * staminaScale, -0.26 * staminaScale, e);
+      p.chestYaw = lerp(-0.66 * staminaScale, -0.46, e);
+      p.chestRoll = lerp(0.12, 0.10, e);
+
+      lerpArmInto(p, ARM_OVERHEAD_PREP, ARM_SMASH_DROP, e);
+
+      // Left arm begins tucking forward-down across left chest/ribs (negative armLY rotates forward!)
+      p.armLX = lerp(-0.24, 0.02, e);
+      p.armLZ = lerp(1.24, -0.20, e);
+      p.armLY = lerp(-0.36, -0.68, e);
+      p.foreLX = lerp(0, -0.16, e);
+      p.foreLY = lerp(-0.18, -0.95, e);
+
+      legs.thighRX = 0.42;
+      legs.thighRY = -0.14;
+      legs.thighRZ = lerp(-0.18, -0.30, e);
+      legs.shinRX = lerp(1.72, 1.38, e);
+      legs.footRX = lerp(0.52, 0.36, e);
+      legs.thighLX = lerp(0.12, -0.24, e);
+      legs.thighLY = 0.14;
+      legs.thighLZ = 0.22;
+      legs.shinLX = lerp(1.60, 0.96, e);
+      legs.footLX = lerp(0.48, 0.28, e);
+    } else if (prog < 0.45) {
+      // Phase 2B (27..45%): Skyward Overhead Pronation Whip (Peaks at 37% & holds tall overhead extension!) + Wide V-Split Scissor Kick!
+      const k = (prog - 0.27) / 0.18;
+      const hipSnap = easeOutCubic(clamp(k / 0.56, 0, 1));
+      const torsoSnap = easeOutCubic(clamp((k - 0.04) / 0.60, 0, 1));
+      const armWhip = easeOutCubic(clamp((k - 0.05) / 0.58, 0, 1));
+
+      p.hipYOffset = lerp(0.035, 0.025, hipSnap);
+      p.hipPitch = lerp(-0.10, 0.06, hipSnap);
+      p.hipYaw = lerp(-0.14, 0.28, hipSnap);
+      p.hipRoll = lerp(0.02, 0.06, hipSnap);
+      p.spinePitch = lerp(-0.22 * staminaScale, 0.05, torsoSnap);
+      p.spineYaw = lerp(-0.16, 0.18, torsoSnap);
+      p.spineRoll = lerp(0.10, 0.04 - latBias * 0.08, torsoSnap);
+      p.chestPitch = lerp(-0.26 * staminaScale, 0.08, torsoSnap);
+      p.chestYaw = lerp(-0.46, 0.28, torsoSnap);
+      p.chestRoll = lerp(0.10, 0.04 - latBias * 0.08, torsoSnap);
+
+      lerpArmInto(p, ARM_SMASH_DROP, ARM_SMASH_IMPACT, armWhip);
+
+      // Left arm tucks tightly INWARD & DOWN across left ribs/chest (zero sticking out left!)
+      p.armLX = lerp(0.02, 0.05, torsoSnap);
+      p.armLZ = lerp(-0.20, -1.16, torsoSnap);
+      p.armLY = lerp(-0.68, -0.86, torsoSnap);
+      p.foreLX = -0.20;
+      p.foreLY = lerp(-0.95, -1.52, torsoSnap);
+
+      // Iconic Wide V-Split Scissor Kick (video 3.83s-4.00s): left leg extends down-forward to land while right leg kicks wide out!
+      const legSplit = easeOutCubic(clamp(k / 0.78, 0, 1));
+      legs.thighRX = lerp(0.42, 0.12, legSplit);
+      legs.thighRY = lerp(-0.14, -0.22, legSplit);
+      legs.thighRZ = lerp(-0.30, -0.64, legSplit);
+      legs.shinRX = lerp(1.38, 0.56, legSplit);
+      legs.footRX = lerp(0.36, 0.12, legSplit);
+
+      legs.thighLX = lerp(-0.24, -0.54, legSplit);
+      legs.thighLY = 0.16;
+      legs.thighLZ = lerp(0.22, 0.28, legSplit);
+      legs.shinLX = lerp(0.96, 0.18, legSplit);
+      legs.footLX = lerp(0.28, 0.16, legSplit);
+    } else if (prog < 0.80) {
+      // Phase 3 (45..80%): Long Sweeping Cross-Body Follow-Through Down Past Left Hip/Knee + Cushioned Landing Reach!
+      const e = easeOutCubic((prog - 0.45) / 0.35);
+      p.hipYOffset = lerp(0.025, -0.09, e);
+      p.hipPitch = lerp(0.06, 0.22, e);
+      p.hipYaw = lerp(0.28, 0.42, e);
+      p.hipRoll = lerp(0.06, 0.02, e);
+      p.spinePitch = lerp(0.05, 0.22, e);
+      p.spineYaw = lerp(0.18, 0.28, e);
+      p.spineRoll = lerp(0.04, 0.0, e);
       p.chestPitch = lerp(0.08, 0.28, e);
-      p.chestYaw = lerp(0.30, 0.58, e);
-      p.chestRoll = lerp(0.12, 0.02, e);
+      p.chestYaw = lerp(0.28, 0.56, e);
+      p.chestRoll = lerp(0.04, 0.0, e);
 
       lerpArmInto(p, ARM_SMASH_IMPACT, ARM_SMASH_FOLLOW, e);
 
-      p.armLZ = -1.04;
-      p.armLY = 0.40;
-      p.foreLY = -1.34;
+      p.armLX = 0.06;
+      p.armLZ = lerp(-1.16, -0.96, e);
+      p.armLY = lerp(-0.86, -0.74, e);
+      p.foreLX = -0.18;
+      p.foreLY = lerp(-1.52, -1.26, e);
 
-      legs.thighRX = lerp(-0.58, -0.10, e);
-      legs.shinRX = lerp(0.42, 0.36, e);
-      legs.footRX = lerp(0.10, -0.12, e);
-      legs.thighLX = lerp(0.54, -0.38, e);
-      legs.shinLX = lerp(0.56, 0.42, e);
-      legs.footLX = lerp(0.24, -0.18, e);
+      // Right leg sweeps forward-inward & pulls cleanly under hips for balanced two-foot cushion; left knee flexes softly
+      legs.thighRX = lerp(0.12, -0.24, e);
+      legs.thighRY = lerp(-0.22, -0.10, e);
+      legs.thighRZ = lerp(-0.64, -0.18, e);
+      legs.shinRX = lerp(0.56, 0.52, e);
+      legs.footRX = lerp(0.12, -0.16, e);
+      legs.thighLX = lerp(-0.54, -0.34, e);
+      legs.thighLZ = lerp(0.28, 0.16, e);
+      legs.shinLX = lerp(0.18, 0.54, e);
+      legs.footLX = lerp(0.16, -0.16, e);
     } else {
-      // Phase 4 (78..100%): Smooth Controlled Recovery into Ready Guard during Landing
-      const rem = 1 - easeInOutCubic((prog - 0.78) / 0.22);
-      p.hipYaw = lerp(READY_POSE.hipYaw, 0.44, rem);
-      p.chestYaw = lerp(READY_POSE.chestYaw, 0.58, rem);
+      // Phase 4 (80..100%): Smooth Controlled Recovery into Ready Guard during Landing
+      const rem = 1 - easeInOutCubic((prog - 0.80) / 0.20);
+      p.hipYOffset = lerp(READY_POSE.hipYOffset, -0.08, rem);
+      p.hipYaw = lerp(READY_POSE.hipYaw, 0.42, rem);
+      p.chestYaw = lerp(READY_POSE.chestYaw, 0.56, rem);
       p.chestPitch = lerp(READY_POSE.chestPitch, 0.28, rem);
       lerpArmInto(p, ARM_READY, ARM_SMASH_FOLLOW, rem);
     }
@@ -544,75 +607,114 @@ export function evaluateShotChoreography(
   }
 
   // =========================================================================
-  // 1B. STANDING OVERHEAD SMASH (Stationary / Retreating Fade-Away / Lateral Variations!)
+  // 1B. STANDING OVERHEAD SMASH (Mirrors Pro Jump Smash Bow -> Racket Drop -> Vertical Whip & Grounded Scissor!)
   // =========================================================================
   if (kind === 'swing_smash') {
     const p: Partial<FullPose> = {};
     let rFoot: FootTarget | undefined;
     let lFoot: FootTarget | undefined;
-    const footWeight = lerp(0.92, 0.44, isMovingFast);
-    const latRollTilt = -latBias * 0.16;
+    const footWeight = lerp(0.94, 0.48, isMovingFast);
+    const latRollTilt = -latBias * 0.15;
 
     if (prog < 0.17) {
-      // Phase 1 (0..17%): Explosive Sideways Trophy Load — Racket Cocked Behind Head!
+      // Phase 1 (0..17%): Sideways Trophy Bow Coil (Left Aiming Arm Up, Right Elbow High, Racket Back)
       const e = easeInOutCubic(prog / 0.17);
       p.hipYOffset = lerp(READY_POSE.hipYOffset, -0.14 - retreatBias * 0.02, e);
-      p.hipYaw = lerp(READY_POSE.hipYaw, -0.50, e);
-      p.spineYaw = lerp(READY_POSE.spineYaw, -0.34, e);
-      p.spinePitch = lerp(READY_POSE.spinePitch, -0.10 - retreatBias * 0.12, e);
-      p.spineRoll = lerp(0, 0.10 + latRollTilt * 0.6, e);
+      p.hipYaw = lerp(READY_POSE.hipYaw, -0.46, e);
+      p.spineYaw = lerp(READY_POSE.spineYaw, -0.32, e);
+      p.spinePitch = lerp(READY_POSE.spinePitch, -0.12 - retreatBias * 0.12, e);
+      p.spineRoll = lerp(0, 0.10 + latRollTilt * 0.5, e);
       p.chestPitch = lerp(READY_POSE.chestPitch, -0.22 - retreatBias * 0.14, e);
-      p.chestYaw = lerp(READY_POSE.chestYaw, -0.72, e);
+      p.chestYaw = lerp(READY_POSE.chestYaw, -0.68, e);
       p.chestRoll = lerp(0, 0.12 + latRollTilt * 0.5, e);
 
-      lerpArmInto(p, ARM_READY, ARM_OVERHEAD_PREP, Math.max(0.35, e));
+      lerpArmInto(p, ARM_READY, ARM_OVERHEAD_PREP, Math.max(0.45, e));
 
-      p.armLZ = lerp(READY_POSE.armLZ, 1.12, e);
-      p.armLY = lerp(READY_POSE.armLY, -0.38, e);
-      p.foreLY = lerp(READY_POSE.foreLY, -0.20, e);
+      p.armLX = lerp(READY_POSE.armLX, -0.22, e);
+      p.armLZ = lerp(READY_POSE.armLZ, 1.20, e);
+      p.armLY = lerp(READY_POSE.armLY, -0.36, e);
+      p.foreLY = lerp(READY_POSE.foreLY, -0.18, e);
 
       rFoot = {
-        x: -0.20 - Math.max(0, latBias) * 0.10 * e,
+        x: -0.24 - Math.max(0, latBias) * 0.10 * e,
         y: soleY,
-        z: lerp(0.10, -0.26, e),
-        pitchOffset: 0.08 * e,
-        turnoutYaw: -0.36 * e,
+        z: lerp(0.10, -0.38, e),
+        pitchOffset: 0.14 * e,
+        turnoutYaw: -0.38 * e,
         weight: 1,
       };
       lFoot = {
-        x: 0.18 + Math.max(0, -latBias) * 0.08 * e,
+        x: 0.22 + Math.max(0, -latBias) * 0.08 * e,
         y: soleY,
-        z: lerp(-0.08, 0.22, e),
+        z: lerp(-0.08, 0.28, e),
         pitchOffset: 0,
-        turnoutYaw: 0.14 * e,
+        turnoutYaw: 0.16 * e,
         weight: 1,
       };
-    } else if (prog < 0.38) {
-      // Phase 2 (17..38%): Kinetic Chain Unwind -> Skyward Vertical Reach & Explosive Pronation Contact!
-      const k = (prog - 0.17) / 0.21;
-      const hipSnap = easeOutCubic(clamp(k / 0.62, 0, 1));
-      const torsoSnap = easeOutCubic(clamp((k - 0.08) / 0.70, 0, 1));
-      const armWhip = easeOutCubic(clamp((k - 0.12) / 0.88, 0, 1));
+    } else if (prog < 0.26) {
+      // Phase 2A (17..26%): Grounded Hip Drive + External Racket Drop Behind Upper Back
+      const e = easeOutQuad((prog - 0.17) / 0.09);
+      p.hipYOffset = lerp(-0.14, -0.09, e);
+      p.hipYaw = lerp(-0.46, -0.12, e);
+      p.spineYaw = lerp(-0.32, -0.14, e);
+      p.spinePitch = lerp(-0.12 - retreatBias * 0.12, -0.22 - retreatBias * 0.10, e);
+      p.spineRoll = lerp(0.10 + latRollTilt * 0.5, 0.14 + latRollTilt * 0.7, e);
+      p.chestPitch = lerp(-0.22 - retreatBias * 0.14, -0.26 - retreatBias * 0.10, e);
+      p.chestYaw = lerp(-0.68, -0.44, e);
+      p.chestRoll = lerp(0.12 + latRollTilt * 0.5, 0.14 + latRollTilt * 0.6, e);
 
-      p.hipYOffset = lerp(-0.14, -0.02, hipSnap);
-      p.hipYaw = lerp(-0.50, 0.22, hipSnap);
-      p.spineYaw = lerp(-0.34, 0.16, torsoSnap);
-      p.spinePitch = lerp(-0.10 - retreatBias * 0.12, 0.08 - retreatBias * 0.11, torsoSnap);
-      p.spineRoll = lerp(0.10 + latRollTilt * 0.6, 0.14 + latRollTilt, torsoSnap);
-      p.chestPitch = lerp(-0.22 - retreatBias * 0.14, 0.12 - retreatBias * 0.12, torsoSnap);
-      p.chestYaw = lerp(-0.72, 0.28, torsoSnap);
-      p.chestRoll = lerp(0.12 + latRollTilt * 0.5, 0.10 + latRollTilt * 0.8, torsoSnap);
+      lerpArmInto(p, ARM_OVERHEAD_PREP, ARM_SMASH_DROP, e);
 
-      lerpArmInto(p, ARM_OVERHEAD_PREP, ARM_SMASH_IMPACT, armWhip);
+      p.armLX = lerp(-0.22, 0.02, e);
+      p.armLZ = lerp(1.20, -0.20, e);
+      p.armLY = lerp(-0.36, -0.68, e);
+      p.foreLX = lerp(0, -0.16, e);
+      p.foreLY = lerp(-0.18, -0.95, e);
 
-      p.armLZ = lerp(1.12, -1.00, torsoSnap);
-      p.armLY = lerp(-0.38, 0.38, torsoSnap);
-      p.foreLY = lerp(-0.20, -1.40, torsoSnap);
+      rFoot = {
+        x: -0.20 - Math.max(0, latBias) * 0.09,
+        y: soleY + 0.02 * e,
+        z: lerp(-0.30, -0.18, e),
+        pitchOffset: lerp(0.10, 0.26, e),
+        turnoutYaw: -0.30,
+        weight: 1,
+      };
+      lFoot = {
+        x: 0.18 + Math.max(0, -latBias) * 0.07,
+        y: soleY,
+        z: lerp(0.24, 0.18, e),
+        pitchOffset: 0,
+        turnoutYaw: 0.12,
+        weight: 1,
+      };
+    } else if (prog < 0.42) {
+      // Phase 2B (26..42%): Tall Skyward Overhead Reach + Explosive Pronation Contact + Scissor Push!
+      const k = (prog - 0.26) / 0.16;
+      const hipSnap = easeOutCubic(clamp(k / 0.64, 0, 1));
+      const torsoSnap = easeOutCubic(clamp((k - 0.06) / 0.72, 0, 1));
+      const armWhip = easeOutCubic(clamp((k - 0.08) / 0.92, 0, 1));
+
+      p.hipYOffset = lerp(-0.09, 0.01, hipSnap);
+      p.hipYaw = lerp(-0.12, 0.28, hipSnap);
+      p.spineYaw = lerp(-0.14, 0.18, torsoSnap);
+      p.spinePitch = lerp(-0.22 - retreatBias * 0.10, 0.06 - retreatBias * 0.09, torsoSnap);
+      p.spineRoll = lerp(0.14 + latRollTilt * 0.7, 0.14 + latRollTilt, torsoSnap);
+      p.chestPitch = lerp(-0.26 - retreatBias * 0.10, 0.10 - retreatBias * 0.10, torsoSnap);
+      p.chestYaw = lerp(-0.44, 0.30, torsoSnap);
+      p.chestRoll = lerp(0.14 + latRollTilt * 0.6, 0.10 + latRollTilt * 0.8, torsoSnap);
+
+      lerpArmInto(p, ARM_SMASH_DROP, ARM_SMASH_IMPACT, armWhip);
+
+      p.armLX = lerp(0.02, 0.05, torsoSnap);
+      p.armLZ = lerp(-0.20, -1.14, torsoSnap);
+      p.armLY = lerp(-0.68, -0.86, torsoSnap);
+      p.foreLX = -0.20;
+      p.foreLY = lerp(-0.95, -1.50, torsoSnap);
 
       rFoot = {
         x: -0.20 - Math.max(0, latBias) * 0.08,
-        y: soleY + Math.sin(hipSnap * Math.PI) * 0.06,
-        z: lerp(-0.26, lerp(0.04, -0.06, retreatBias), hipSnap),
+        y: soleY + Math.sin(hipSnap * Math.PI) * 0.065,
+        z: lerp(-0.18, lerp(0.08, -0.04, retreatBias), hipSnap),
         pitchOffset: 0.30 * hipSnap,
         turnoutYaw: -0.22,
         weight: 1,
@@ -620,54 +722,56 @@ export function evaluateShotChoreography(
       lFoot = {
         x: 0.18 + Math.max(0, -latBias) * 0.06,
         y: soleY,
-        z: lerp(0.22, 0.08, hipSnap),
+        z: lerp(0.18, 0.04, hipSnap),
         pitchOffset: 0,
         turnoutYaw: 0.10,
         weight: 1,
       };
-    } else if (prog < 0.76) {
-      // Phase 3 (38..76%): Powerful Across-Body Follow-Through (Strictly in Front of Left Hip — Zero Clipping!)
-      const e = easeOutCubic((prog - 0.38) / 0.38);
-      p.hipYOffset = lerp(-0.02, -0.12, e);
-      p.hipYaw = lerp(0.22, 0.34, e);
-      p.spineYaw = lerp(0.16, 0.26, e);
-      p.spinePitch = lerp(0.08 - retreatBias * 0.11, 0.20 - retreatBias * 0.06, e);
+    } else if (prog < 0.78) {
+      // Phase 3 (42..78%): Sweeping Low-Left Follow-Through + Grounded Scissor Landing
+      const e = easeOutCubic((prog - 0.42) / 0.36);
+      p.hipYOffset = lerp(0.01, -0.13, e);
+      p.hipYaw = lerp(0.28, 0.38, e);
+      p.spineYaw = lerp(0.18, 0.26, e);
+      p.spinePitch = lerp(0.06 - retreatBias * 0.09, 0.22 - retreatBias * 0.06, e);
       p.spineRoll = lerp(0.14 + latRollTilt, latRollTilt * 0.35, e);
-      p.chestPitch = lerp(0.12 - retreatBias * 0.12, 0.26 - retreatBias * 0.06, e);
-      p.chestYaw = lerp(0.28, 0.58, e);
+      p.chestPitch = lerp(0.10 - retreatBias * 0.10, 0.28 - retreatBias * 0.06, e);
+      p.chestYaw = lerp(0.30, 0.56, e);
       p.chestRoll = lerp(0.10 + latRollTilt * 0.8, 0, e);
 
       lerpArmInto(p, ARM_SMASH_IMPACT, ARM_SMASH_FOLLOW, e);
 
-      p.armLZ = -0.98;
-      p.armLY = 0.36;
-      p.foreLY = -1.28;
+      p.armLX = 0.06;
+      p.armLZ = lerp(-1.14, -0.94, e);
+      p.armLY = lerp(-0.86, -0.74, e);
+      p.foreLX = -0.18;
+      p.foreLY = lerp(-1.50, -1.24, e);
 
-      const catchZ = lerp(0.30, 0.02, retreatBias);
+      const catchZ = lerp(0.38, 0.06, retreatBias);
       rFoot = {
-        x: -0.20 - latBias * 0.07,
-        y: soleY + (1 - e) * 0.045,
-        z: lerp(0.04, catchZ, e),
-        pitchOffset: -0.14 * (1 - e),
+        x: -0.18 - latBias * 0.08,
+        y: soleY + (1 - e) * 0.06,
+        z: lerp(0.08, catchZ, e),
+        pitchOffset: -0.18 * (1 - e),
         turnoutYaw: -0.18,
         weight: 1,
       };
       lFoot = {
-        x: 0.19,
+        x: 0.21,
         y: soleY,
-        z: lerp(0.08, lerp(-0.20, -0.26, retreatBias), e),
-        pitchOffset: 0.18 * e,
-        turnoutYaw: 0.12,
+        z: lerp(0.04, lerp(-0.28, -0.32, retreatBias), e),
+        pitchOffset: 0.24 * e,
+        turnoutYaw: 0.14,
         weight: 1,
       };
     } else {
-      // Phase 4 (76..100%): Quick Balanced Recovery into Ready Stance
-      const rem = 1 - easeInOutCubic((prog - 0.76) / 0.24);
-      p.hipYOffset = lerp(READY_POSE.hipYOffset, -0.12, rem);
-      p.hipYaw = lerp(READY_POSE.hipYaw, 0.34, rem);
+      // Phase 4 (78..100%): Quick Balanced Recovery into Ready Stance
+      const rem = 1 - easeInOutCubic((prog - 0.78) / 0.22);
+      p.hipYOffset = lerp(READY_POSE.hipYOffset, -0.13, rem);
+      p.hipYaw = lerp(READY_POSE.hipYaw, 0.38, rem);
       p.spineYaw = lerp(READY_POSE.spineYaw, 0.26, rem);
-      p.chestYaw = lerp(READY_POSE.chestYaw, 0.58, rem);
-      p.chestPitch = lerp(READY_POSE.chestPitch, 0.26, rem);
+      p.chestYaw = lerp(READY_POSE.chestYaw, 0.56, rem);
+      p.chestPitch = lerp(READY_POSE.chestPitch, 0.28, rem);
       lerpArmInto(p, ARM_READY, ARM_SMASH_FOLLOW, rem);
 
       rFoot = { x: -0.19, y: soleY, z: lerp(0.13, 0.28, rem), pitchOffset: 0, turnoutYaw: -0.14, weight: 1 };
@@ -677,7 +781,7 @@ export function evaluateShotChoreography(
     return {
       pose: p,
       upperWeight: 1.0,
-      pelvisWeight: 0.88,
+      pelvisWeight: 0.90,
       rightFootOverride: rFoot,
       leftFootOverride: lFoot,
       footOverrideWeight: footWeight,
@@ -685,96 +789,101 @@ export function evaluateShotChoreography(
   }
 
   // =========================================================================
-  // 2. PRO BWF BACKHAND (Back-to-Net Body Turn -> High Leading Elbow -> Supination Thumb Whip!)
+  // 2. PRO BWF BACKHAND (Deep Back-to-Net Cross Plant -> High Elbow Lead & Torso Brake -> Supination Snap -> Rebound)
   // =========================================================================
   if (kind === 'swing_backhand') {
     const p: Partial<FullPose> = {};
     let rFoot: FootTarget | undefined;
     let lFoot: FootTarget | undefined;
-    const footWeight = lerp(0.90, 0.42, isMovingFast);
+    const footWeight = lerp(0.92, 0.44, isMovingFast);
 
     const targetY = sim.swingTarget ? sim.swingTarget.y : 1.85;
     const overheadBias = smoothstep(1.10, 2.05, targetY);
-    const peakBodyPivot = lerp(1.08, 1.44, overheadBias);
-    const contactChestPitch = lerp(0.08, -0.10, overheadBias);
-    const loadHipDrop = lerp(-0.175, -0.14, overheadBias);
+    const peakBodyPivot = lerp(1.16, 1.54, overheadBias);
+    const impactBodyPivot = lerp(0.76, 1.08, overheadBias);
+    const contactChestPitch = lerp(0.06, -0.10, overheadBias);
+    const loadHipDrop = lerp(-0.185, -0.15, overheadBias);
     // Lower backhand impact lowers armRZ smoothly while preserving exact backhand string-bed orientation
     const backhandImpactArm: ArmKey = {
       ...ARM_BACKHAND_IMPACT,
-      armRZ: lerp(-0.78, ARM_BACKHAND_IMPACT.armRZ, overheadBias),
+      armRZ: lerp(-0.76, ARM_BACKHAND_IMPACT.armRZ, overheadBias),
     };
 
-    if (prog < 0.24) {
-      // Phase 1 (0..24%): Deep Back-to-Net Pivot & High Leading Elbow Load
-      const e = easeInOutCubic(prog / 0.24);
+    if (prog < 0.23) {
+      // Phase 1 (0..23%): Deep Back-to-Net Pivot, Corner Cross Plant & High Leading Elbow Coil
+      const e = easeInOutCubic(prog / 0.23);
       p.bodyPivotYaw = lerp(0, peakBodyPivot, e);
       p.hipYOffset = lerp(READY_POSE.hipYOffset, loadHipDrop, e);
-      p.hipYaw = lerp(READY_POSE.hipYaw, 0.34, e);
+      p.hipYaw = lerp(READY_POSE.hipYaw, 0.36, e);
       p.hipRoll = lerp(0, 0.08, e);
-      p.spineYaw = lerp(READY_POSE.spineYaw, 0.24, e);
+      p.spineYaw = lerp(READY_POSE.spineYaw, 0.28, e);
       p.spinePitch = lerp(READY_POSE.spinePitch, 0.14, e);
-      p.chestYaw = lerp(READY_POSE.chestYaw, 0.48, e);
+      p.chestYaw = lerp(READY_POSE.chestYaw, 0.54, e);
       p.chestPitch = lerp(READY_POSE.chestPitch, 0.08, e);
-      p.chestRoll = lerp(0, 0.12, e);
+      p.chestRoll = lerp(0, 0.11, e);
 
-      lerpArmInto(p, ARM_READY, ARM_BACKHAND_PREP, Math.max(0.35, e));
+      lerpArmInto(p, ARM_READY, ARM_BACKHAND_PREP, Math.max(0.42, e));
 
-      p.armLX = lerp(READY_POSE.armLX, 0.14, e);
-      p.armLZ = lerp(READY_POSE.armLZ, -1.04, e);
-      p.armLY = lerp(READY_POSE.armLY, 0.34, e);
+      p.armLX = lerp(READY_POSE.armLX, 0.16, e);
+      p.armLZ = lerp(READY_POSE.armLZ, -1.10, e);
+      p.armLY = lerp(READY_POSE.armLY, 0.36, e);
       p.foreLY = lerp(READY_POSE.foreLY, -0.96, e);
 
-      rFoot = { x: lerp(-0.19, -0.12, e), y: soleY, z: lerp(0.13, 0.30, e), pitchOffset: 0, turnoutYaw: lerp(-0.14, -0.24, e), weight: 1 };
-      lFoot = { x: lerp(0.19, 0.22, e), y: soleY, z: lerp(-0.10, -0.26, e), pitchOffset: 0.22 * e, turnoutYaw: lerp(0.12, 0.26, e), weight: 1 };
+      rFoot = { x: lerp(-0.19, -0.10, e), y: soleY, z: lerp(0.13, 0.34, e), pitchOffset: -0.06 * e, turnoutYaw: lerp(-0.14, -0.28, e), weight: 1 };
+      lFoot = { x: lerp(0.19, 0.22, e), y: soleY, z: lerp(-0.10, -0.28, e), pitchOffset: 0.26 * e, turnoutYaw: lerp(0.12, 0.26, e), weight: 1 };
     } else if (prog < 0.46) {
-      // Phase 2 (24..46%): Torso Brake & Explosive Forearm Supination / Thumb-Bevel Whip!
-      const e = easeOutCubic((prog - 0.24) / 0.22);
-      p.bodyPivotYaw = lerp(peakBodyPivot, peakBodyPivot * 0.62, e);
-      p.hipYOffset = lerp(loadHipDrop, -0.045, e);
-      p.hipYaw = lerp(0.34, -0.08, e);
-      p.hipRoll = lerp(0.08, -0.06, e);
-      p.spineYaw = lerp(0.24, -0.10, e);
-      p.spinePitch = lerp(0.14, 0.02, e);
-      p.chestYaw = lerp(0.48, -0.16, e);
-      p.chestPitch = lerp(0.08, contactChestPitch, e);
-      p.chestRoll = lerp(0.12, -0.10, e);
+      // Phase 2 (23..46%): Torso Brake -> Tall Leg Drive -> Explosive Forearm Supination & Thumb-Bevel Whip!
+      const k = (prog - 0.23) / 0.23;
+      const bodyTurn = easeOutCubic(clamp(k / 0.62, 0, 1));
+      const armWhip = easeOutCubic(clamp((k - 0.06) / 0.72, 0, 1));
 
-      lerpArmInto(p, ARM_BACKHAND_PREP, backhandImpactArm, e);
+      p.bodyPivotYaw = lerp(peakBodyPivot, impactBodyPivot, bodyTurn);
+      p.hipYOffset = lerp(loadHipDrop, -0.035, bodyTurn);
+      p.hipYaw = lerp(0.36, 0.02, bodyTurn);
+      p.hipRoll = lerp(0.08, -0.06, bodyTurn);
+      p.spineYaw = lerp(0.28, -0.04, bodyTurn);
+      p.spinePitch = lerp(0.14, 0.0, bodyTurn);
+      p.chestYaw = lerp(0.54, -0.12, bodyTurn);
+      p.chestPitch = lerp(0.08, contactChestPitch, bodyTurn);
+      p.chestRoll = lerp(0.11, -0.10, bodyTurn);
 
-      p.armLX = lerp(0.14, -0.12, e);
-      p.armLZ = lerp(-1.04, -0.64, e);
-      p.armLY = lerp(0.34, 0.88, e);
-      p.foreLY = lerp(-0.96, -0.44, e);
+      lerpArmInto(p, ARM_BACKHAND_PREP, backhandImpactArm, armWhip);
 
-      rFoot = { x: -0.12, y: soleY, z: 0.30, pitchOffset: 0, turnoutYaw: -0.22, weight: 1 };
-      lFoot = { x: 0.22, y: soleY, z: -0.26, pitchOffset: lerp(0.22, 0.34, e), turnoutYaw: 0.24, weight: 1 };
-    } else if (prog < 0.74) {
-      // Phase 3 (46..74%): Authentic Badminton Check-Rebound + Smooth Body Unwind
-      const e = easeInOutCubic((prog - 0.46) / 0.28);
-      p.bodyPivotYaw = lerp(peakBodyPivot * 0.62, peakBodyPivot * 0.24, e);
-      p.hipYOffset = lerp(-0.045, -0.10, e);
-      p.hipYaw = lerp(-0.08, -0.04, e);
+      // Left arm checks & counter-balances torso brake
+      p.armLX = lerp(0.16, -0.14, bodyTurn);
+      p.armLZ = lerp(-1.10, -0.74, bodyTurn);
+      p.armLY = lerp(0.36, 0.92, bodyTurn);
+      p.foreLY = lerp(-0.96, -0.42, bodyTurn);
+
+      rFoot = { x: -0.10, y: soleY, z: 0.34, pitchOffset: lerp(-0.06, 0.04, bodyTurn), turnoutYaw: -0.26, weight: 1 };
+      lFoot = { x: 0.22, y: soleY, z: -0.28, pitchOffset: lerp(0.26, 0.38, bodyTurn), turnoutYaw: 0.24, weight: 1 };
+    } else if (prog < 0.72) {
+      // Phase 3 (46..72%): Authentic Crisp Pro Backhand Check-Rebound + Smooth Body Unwind
+      const e = easeInOutCubic((prog - 0.46) / 0.26);
+      p.bodyPivotYaw = lerp(impactBodyPivot, impactBodyPivot * 0.36, e);
+      p.hipYOffset = lerp(-0.035, -0.11, e);
+      p.hipYaw = lerp(0.02, -0.04, e);
       p.hipRoll = lerp(-0.06, 0, e);
-      p.spineYaw = lerp(-0.10, -0.04, e);
-      p.spinePitch = lerp(0.02, 0.10, e);
-      p.chestYaw = lerp(-0.16, -0.08, e);
+      p.spineYaw = lerp(-0.04, -0.04, e);
+      p.spinePitch = lerp(0.0, 0.10, e);
+      p.chestYaw = lerp(-0.12, -0.08, e);
       p.chestPitch = lerp(contactChestPitch, 0.06, e);
       p.chestRoll = lerp(-0.10, 0, e);
 
       lerpArmInto(p, backhandImpactArm, ARM_BACKHAND_REBOUND, e);
 
-      p.armLX = lerp(-0.12, 0.04, e);
-      p.armLZ = lerp(-0.64, -0.82, e);
-      p.armLY = lerp(0.88, 0.12, e);
-      p.foreLY = lerp(-0.44, -0.78, e);
+      p.armLX = lerp(-0.14, 0.04, e);
+      p.armLZ = lerp(-0.74, -0.82, e);
+      p.armLY = lerp(0.92, 0.12, e);
+      p.foreLY = lerp(-0.42, -0.78, e);
 
-      rFoot = { x: lerp(-0.12, -0.17, e), y: soleY, z: lerp(0.30, 0.20, e), pitchOffset: 0, turnoutYaw: lerp(-0.22, -0.16, e), weight: 1 };
-      lFoot = { x: lerp(0.22, 0.20, e), y: soleY, z: lerp(-0.26, -0.16, e), pitchOffset: lerp(0.34, 0.12, e), turnoutYaw: lerp(0.24, 0.16, e), weight: 1 };
+      rFoot = { x: lerp(-0.10, -0.17, e), y: soleY, z: lerp(0.34, 0.20, e), pitchOffset: 0, turnoutYaw: lerp(-0.26, -0.16, e), weight: 1 };
+      lFoot = { x: lerp(0.22, 0.20, e), y: soleY, z: lerp(-0.28, -0.16, e), pitchOffset: lerp(0.38, 0.12, e), turnoutYaw: lerp(0.24, 0.16, e), weight: 1 };
     } else {
-      // Phase 4 (74..100%): Push-Off & Full Recovery Turn Back to Facing Net in Ready Guard
-      const rem = 1 - easeInOutCubic((prog - 0.74) / 0.26);
-      p.bodyPivotYaw = lerp(0, peakBodyPivot * 0.24, rem);
-      p.hipYOffset = lerp(READY_POSE.hipYOffset, -0.10, rem);
+      // Phase 4 (72..100%): Push-Off & Full Recovery Turn Back to Facing Net in Ready Guard
+      const rem = 1 - easeInOutCubic((prog - 0.72) / 0.28);
+      p.bodyPivotYaw = lerp(0, impactBodyPivot * 0.36, rem);
+      p.hipYOffset = lerp(READY_POSE.hipYOffset, -0.11, rem);
       p.hipYaw = lerp(READY_POSE.hipYaw, -0.04, rem);
       p.spineYaw = lerp(READY_POSE.spineYaw, -0.04, rem);
       p.chestYaw = lerp(READY_POSE.chestYaw, -0.08, rem);

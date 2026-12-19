@@ -61,6 +61,7 @@ export class MultiplayerClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelayMs = 2500;
   private playerMetaMap = new Map<string, PlayerWireMeta>();
+  private lastMatchEvent: MatchSnapshot['lastEvent'] = null;
   private msgsSentWin = 0;
   private msgsRecvWin = 0;
   private bytesSentWin = 0;
@@ -185,6 +186,7 @@ export class MultiplayerClient {
           this.callbacks.onError?.(msg.message);
         } else if (msg.type === 'match_started') {
           this.playerMetaMap.clear();
+          this.lastMatchEvent = null;
           if (msg.playersMeta) {
             for (const pm of msg.playersMeta) {
               this.playerMetaMap.set(pm.id, pm);
@@ -263,9 +265,13 @@ export class MultiplayerClient {
         bufferedCharge: 0.5,
       };
     });
+    if (wire.lastEvent !== undefined) {
+      this.lastMatchEvent = wire.lastEvent;
+    }
     return {
       ...wire,
       players,
+      lastEvent: wire.lastEvent !== undefined ? wire.lastEvent : this.lastMatchEvent,
     };
   }
 

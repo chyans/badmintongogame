@@ -23,6 +23,10 @@ export interface FootworkOutput {
   justLanded: boolean;
   /** True when the player just initiated a dive */
   justDived: boolean;
+  /** True when the player just planted into a defensive lunge */
+  justLunged: boolean;
+  /** Physical step/brake intensity 0..1 for rubber squeak vs foot thud audio */
+  stepIntensity: number;
   /** Normalized movement context used by ShotChoreography for contextual variations */
   localVelFwd: number;
   localVelRight: number;
@@ -122,6 +126,7 @@ export class FootworkController {
   private jumpAirTime = 0;
   private diveDirYaw = 0;
   private lungeDirRight = 0;
+  private lungeDirFwd = 1;
   private smoothPivotYaw = 0;
 
   // World-space planted foot locks (eliminates foot sliding on stops, cuts, and direction reversals!)
@@ -151,6 +156,7 @@ export class FootworkController {
     this.jumpAirTime = 0;
     this.diveDirYaw = 0;
     this.lungeDirRight = 0;
+    this.lungeDirFwd = 1;
     this.smoothPivotYaw = 0;
     this.plantedRWorld = null;
     this.plantedLWorld = null;
@@ -217,6 +223,9 @@ export class FootworkController {
     let justJumped = false;
     let justLanded = false;
     let justDived = false;
+    let justLunged = false;
+    let footstepImpact = false;
+    let stepIntensity = 0;
 
     if (this.wasGrounded && !sim.grounded) {
       justJumped = true;
@@ -260,7 +269,18 @@ export class FootworkController {
 
     const lungingNow = sim.lungeTimer > 0;
     if (!this.wasLunging && lungingNow) {
-      this.lungeDirRight = speed > 0.35 ? clamp(vRight / Math.max(0.8, speed), -1, 1) : 0;
+      justLunged = true;
+      footstepImpact = true;
+      stepIntensity = 0.95;
+    }
+    if ((!this.wasLunging && lungingNow) || (lungingNow && sim.lungeTimer > PLAYER_PARAMS.LUNGE_DURATION - 0.08 && speed > 0.6)) {
+      if (speed > 0.35) {
+        this.lungeDirRight = clamp(vRight / speed, -1, 1);
+        this.lungeDirFwd = clamp(vFwd / speed, -1, 1);
+      } else if (!this.wasLunging) {
+        this.lungeDirRight = 0;
+        this.lungeDirFwd = 1;
+      }
     }
     this.wasLunging = lungingNow;
 
@@ -312,8 +332,6 @@ export class FootworkController {
     // Braking / sharp direction-change detector (positive when acceleration opposes velocity!)
     const decelProjection = -(vFwd * this.smoothAccelFwd + vRight * this.smoothAccelRight);
     const brakingIntensity = clamp(smoothstep(3.5, 18.0, decelProjection) * smoothstep(1.0, 2.8, speed), 0, 1);
-
-    let footstepImpact = false;
 
     // Default staggered athletic ready-stance foot positions (local meters: -X = right, +X = left, +Z = forward)
     let rightFoot: FootTarget = {
@@ -369,6 +387,8 @@ export class FootworkController {
         justJumped,
         justLanded,
         justDived,
+        justLunged: false,
+        stepIntensity: 0,
         localVelFwd: vFwd,
         localVelRight: vRight,
         horizSpeed: speed,
@@ -472,108 +492,151 @@ export class FootworkController {
       pose.foreLY = lerp(READY_POSE.foreLY, -0.42 - pushUpAmt * 0.45, braceAmt);
     }
     // ------------------------------------------------------------------
-    // 3. RIGHT-KNEE-DOWN DEFENSIVE / REACH LUNGE + PUSH-BACK RECOVERY
+    // 3. DIRECTIONAL ATHLETIC LUNGE (Body Turns & Lead Leg Steps Toward Press Direction: D = Right, A = Left, W = Front!)
     // ------------------------------------------------------------------
     else if (sim.lungeTimer > 0) {
       const prog = clamp(1 - sim.lungeTimer / PLAYER_PARAMS.LUNGE_DURATION, 0, 1);
       const depth =
-        prog < 0.22
-          ? easeOutCubic(prog / 0.22)
+        prog < 0.20
+          ? easeOutCubic(prog / 0.20)
           : prog < 0.68
           ? 1.0
           : 1.0 - easeInOutCubic((prog - 0.68) / 0.32);
 
       // Push-back drive impulse during final 32% recovery phase
       const pushOff = prog >= 0.68 ? Math.sin(((prog - 0.68) / 0.32) * Math.PI) : 0;
-      const latDir = this.lungeDirRight; // +1 forehand right side, -1 backhand left side
+      const latDir = this.lungeDirRight; // +1 right (D), -1 left (A)
+      const latAmt = smoothstep(0.24, 0.70, Math.abs(latDir));
+      const lungeAngle = Math.atan2(-latDir, Math.max(-0.35, this.lungeDirFwd));
+      const pivotGain = lerp(0.32, 0.92, latAmt);
+      pose.bodyPivotYaw = clamp(lungeAngle * pivotGain, -1.52, 1.52) * depth;
 
-      pose.bodyPivotYaw = -latDir * 0.26 * depth;
-      // Drop hip deep (~0.465m world height at restHipY 0.93) so trailing right knee drops cleanly right near court floor!
-      pose.hipYOffset = -0.095 - depth * 0.37 + pushOff * 0.03;
-      pose.hipZOffset = depth * 0.04;
-      pose.hipPitch = 0.12 + depth * 0.24;
-      pose.hipYaw = (-0.14 - latDir * 0.20) * depth;
+      // Drop hip deeply so lead knee loads & trailing knee lowers smoothly toward court
+      pose.hipYOffset = -0.095 - depth * 0.36 + pushOff * 0.03;
+      pose.hipZOffset = depth * 0.05;
+      pose.hipPitch = 0.12 + depth * 0.23;
+      pose.hipYaw = lerp(-0.14 - latDir * 0.16, -0.18 * Math.sign(latDir || 1), latAmt) * depth;
       pose.spinePitch = 0.12 + depth * 0.20;
-      pose.spineRoll = -latDir * 0.14 * depth;
+      pose.spineRoll = -latDir * lerp(0.14, 0.18, latAmt) * depth;
       pose.chestPitch = 0.08 + depth * 0.12;
-      pose.chestYaw = (-0.22 - latDir * 0.26) * depth;
+      pose.chestYaw = lerp(-0.20 - latDir * 0.22, -0.22 * Math.sign(latDir || 1), latAmt) * depth;
 
-      // Left leg steps firmly forward to anchor the deep lunge
-      const heelBrake = prog < 0.25 ? -0.24 * (1 - prog / 0.25) : pushOff * 0.20;
-      leftFoot = {
-        x: 0.17 - depth * (0.04 + latDir * 0.10),
+      const heelBrake = prog < 0.24 ? -0.24 * (1 - prog / 0.24) : pushOff * 0.20;
+
+      // Pure forward lunge keeps classic right-knee-down anchor; lateral D / A lunges rotate body AND extend the
+      // RIGHT (racket) leg cleanly out along the lunge direction (right for D, left for A)!
+      const fwdLeftFoot: FootTarget = {
+        x: 0.17 - depth * (0.04 + latDir * 0.08),
         y: soleY + pushOff * 0.025,
         z: 0.12 + depth * 0.42,
         pitchOffset: heelBrake,
         turnoutYaw: 0.16 * depth,
         weight: 1.0,
       };
-      // Right leg trails behind & drops the RIGHT KNEE down low toward the court floor (~4cm clearance)
-      rightFoot = {
-        x: -0.18 + depth * (0.02 - latDir * 0.08),
-        y: soleY + depth * 0.035,
-        z: -0.08 - depth * 0.40,
-        pitchOffset: 0.68 * depth,
-        turnoutYaw: -0.12 * depth,
+      const fwdRightFoot: FootTarget = {
+        x: -0.18 + depth * (0.03 - latDir * 0.06),
+        y: soleY + depth * 0.032,
+        z: -0.08 - depth * 0.42,
+        pitchOffset: 0.78 * depth,
+        turnoutYaw: -0.22 * depth,
         weight: 1.0,
       };
 
-      // Extended reach racket arm (ready to snap a manual drive, lob, forehand, or backhand!)
-      pose.armRX = lerp(READY_POSE.armRX, 0.24, depth);
-      pose.armRY = lerp(READY_POSE.armRY, 1.48 - latDir * 0.18, depth);
-      pose.armRZ = lerp(READY_POSE.armRZ, 1.06, depth);
-      pose.foreRX = lerp(READY_POSE.foreRX, -1.42, depth);
-      pose.foreRY = lerp(READY_POSE.foreRY, 0.85, depth);
-      pose.handRX = lerp(READY_POSE.handRX, -0.20, depth);
-      pose.handRY = lerp(READY_POSE.handRY, -0.34, depth);
-      pose.handRZ = lerp(READY_POSE.handRZ, 0.04, depth);
+      const latRightFoot: FootTarget = {
+        x: -0.17 - depth * latDir * 0.06,
+        y: soleY + pushOff * 0.025,
+        z: 0.10 + depth * 0.48,
+        pitchOffset: heelBrake,
+        turnoutYaw: -0.24 * depth,
+        weight: 1.0,
+      };
+      const latLeftFoot: FootTarget = {
+        x: 0.17 + depth * latDir * 0.05,
+        y: soleY + depth * 0.032,
+        z: -0.08 - depth * 0.42,
+        pitchOffset: 0.74 * depth,
+        turnoutYaw: 0.22 * depth,
+        weight: 1.0,
+      };
+
+      leftFoot = {
+        x: lerp(fwdLeftFoot.x, latLeftFoot.x, latAmt),
+        y: lerp(fwdLeftFoot.y, latLeftFoot.y, latAmt),
+        z: lerp(fwdLeftFoot.z, latLeftFoot.z, latAmt),
+        pitchOffset: lerp(fwdLeftFoot.pitchOffset, latLeftFoot.pitchOffset, latAmt),
+        turnoutYaw: lerp(fwdLeftFoot.turnoutYaw, latLeftFoot.turnoutYaw, latAmt),
+        weight: 1.0,
+      };
+      rightFoot = {
+        x: lerp(fwdRightFoot.x, latRightFoot.x, latAmt),
+        y: lerp(fwdRightFoot.y, latRightFoot.y, latAmt),
+        z: lerp(fwdRightFoot.z, latRightFoot.z, latAmt),
+        pitchOffset: lerp(fwdRightFoot.pitchOffset, latRightFoot.pitchOffset, latAmt),
+        turnoutYaw: lerp(fwdRightFoot.turnoutYaw, latRightFoot.turnoutYaw, latAmt),
+        weight: 1.0,
+      };
+
+      // Extended reach racket arm (backhand reach when lunging far left A; open forehand reach on W / D!)
+      const bhReach = smoothstep(-0.22, -0.78, latDir);
+      pose.armRX = lerp(READY_POSE.armRX, lerp(0.24, -0.96, bhReach), depth);
+      pose.armRY = lerp(READY_POSE.armRY, lerp(1.48 - Math.max(0, latDir) * 0.16, 1.38, bhReach), depth);
+      pose.armRZ = lerp(READY_POSE.armRZ, lerp(1.06, -0.48, bhReach), depth);
+      pose.foreRX = lerp(READY_POSE.foreRX, lerp(-1.42, -0.92, bhReach), depth);
+      pose.foreRY = lerp(READY_POSE.foreRY, lerp(0.85, 0.56, bhReach), depth);
+      pose.handRX = lerp(READY_POSE.handRX, lerp(-0.20, -0.08, bhReach), depth);
+      pose.handRY = lerp(READY_POSE.handRY, lerp(-0.34, 0.22, bhReach), depth);
+      pose.handRZ = lerp(READY_POSE.handRZ, lerp(0.04, 0.24, bhReach), depth);
+      pose.armLX = lerp(READY_POSE.armLX, -0.32, depth);
       pose.armLZ = lerp(READY_POSE.armLZ, -0.68, depth);
-      pose.armLY = lerp(READY_POSE.armLY, 0.76, depth);
-      pose.foreLY = lerp(READY_POSE.foreLY, -0.34, depth);
+      pose.armLY = lerp(READY_POSE.armLY, 0.88, depth);
+      pose.foreLY = lerp(READY_POSE.foreLY, -0.38, depth);
     }
     // ------------------------------------------------------------------
-    // 4. AIRBORNE JUMP / JUMP SMASH (Explosive Takeoff Extension -> Archer Tuck -> Descent)
+    // 4. AIRBORNE JUMP / JUMP SMASH (Takeoff Spring -> Bow-and-Arrow Apex Heel Tuck -> Scissor Prep)
     // ------------------------------------------------------------------
     else if (!sim.grounded) {
       const rise = clamp(sim.vel.y / PLAYER_PARAMS.JUMP_VELOCITY, -1, 1);
       const takeoffExt = 1 - smoothstep(0.0, 0.085, this.jumpAirTime); // initial explosive leg drive off court
       const ascend = smoothstep(-0.15, 0.75, rise);
       const descend = smoothstep(0.08, -0.85, rise);
-      const airTuck = smoothstep(0.05, 0.17, this.jumpAirTime) * (1 - descend * 0.74) * lerp(0.82, 1.0, freshness);
+      const airTuck = smoothstep(0.05, 0.18, this.jumpAirTime) * (1 - descend * 0.68) * lerp(0.84, 1.0, freshness);
 
-      // Explosive upward reach -> midair archer bow curve -> landing prep
+      // Tall athletic upward spring -> subtle skyward bow arch -> landing readiness
       pose.hipYOffset = 0.02 + ascend * 0.03;
       pose.hipPitch = -0.14 * airTuck + 0.14 * descend;
-      pose.hipYaw = -0.44 * (1 - descend * 0.52);
-      pose.spinePitch = -0.18 * airTuck + 0.12 * descend;
-      pose.chestPitch = -0.22 * airTuck + 0.08 * descend;
-      pose.chestYaw = -0.58 * (1 - descend * 0.56);
+      pose.hipYaw = -0.38 * (1 - descend * 0.50);
+      pose.spinePitch = -0.16 * airTuck + 0.12 * descend;
+      pose.spineRoll = 0.10 * airTuck;
+      pose.chestPitch = -0.20 * airTuck + 0.08 * descend;
+      pose.chestYaw = -0.56 * (1 - descend * 0.55);
+      pose.chestRoll = 0.10 * airTuck;
 
-      // Takeoff triple-extension -> tight double-knee tuck -> staggered court landing reach
-      pose.thighRX = lerp(-0.10, -0.58, airTuck) * (1 - takeoffExt * 0.75) + descend * 0.16;
+      // Takeoff triple-extension -> synchronized dual heel-kickback tuck behind glutes -> landing reach
+      pose.thighRX = lerp(-0.08, 0.26, airTuck) * (1 - takeoffExt * 0.75) + descend * -0.18;
       pose.thighRY = -0.14;
-      pose.thighRZ = -0.14;
-      pose.shinRX = lerp(0.18, 1.44, airTuck) * (1 - takeoffExt * 0.7) + (1 - airTuck) * 0.25 - descend * 0.65;
-      pose.footRX = takeoffExt * 0.62 + lerp(0.18, 0.54, airTuck) - descend * 0.44;
+      pose.thighRZ = lerp(-0.14, -0.18, airTuck);
+      pose.shinRX = lerp(0.16, 1.48, airTuck) * (1 - takeoffExt * 0.7) + (1 - airTuck) * 0.24 - descend * 0.65;
+      pose.footRX = takeoffExt * 0.58 + lerp(0.16, 0.44, airTuck) - descend * 0.40;
 
-      pose.thighLX = lerp(-0.08, 0.24, airTuck) * (1 - takeoffExt * 0.75) - descend * 0.42;
-      pose.thighLY = 0.10;
-      pose.thighLZ = 0.14;
-      pose.shinLX = lerp(0.16, 1.24, airTuck) * (1 - takeoffExt * 0.7) + (1 - airTuck) * 0.24 - descend * 0.55;
-      pose.footLX = takeoffExt * 0.62 + lerp(0.16, 0.50, airTuck) - descend * 0.42;
+      pose.thighLX = lerp(-0.08, -0.12, airTuck) * (1 - takeoffExt * 0.75) - descend * 0.34;
+      pose.thighLY = 0.12;
+      pose.thighLZ = lerp(0.14, 0.18, airTuck);
+      pose.shinLX = lerp(0.16, 1.38, airTuck) * (1 - takeoffExt * 0.7) + (1 - airTuck) * 0.24 - descend * 0.58;
+      pose.footLX = takeoffExt * 0.58 + lerp(0.16, 0.40, airTuck) - descend * 0.38;
 
-      // Both hands rise high overhead in the air (pro trophy archer pose matching SMASH_PREP!)
-      pose.armRX = 0.85;
-      pose.armRY = -0.46;
+      // Both hands rise cleanly into the video's Bow-and-Arrow Trophy Pose (left arm up toward shuttle, right racket high-back!)
+      pose.armRX = 0.72;
+      pose.armRY = -0.48;
       pose.armRZ = -1.36;
-      pose.foreRX = -1.38;
-      pose.foreRY = 1.54;
+      pose.foreRX = -1.36;
+      pose.foreRY = 1.48;
       pose.handRX = -0.05;
       pose.handRY = 0.30;
-      pose.handRZ = 0.06;
-      pose.armLZ = 1.08;
-      pose.armLY = -0.38;
-      pose.foreLY = -0.24;
+      pose.handRZ = 0.05;
+      pose.armLX = -0.24;
+      pose.armLY = -0.36;
+      pose.armLZ = 1.24;
+      pose.foreLY = -0.18;
 
       rightFoot.weight = 0;
       leftFoot.weight = 0;
@@ -593,6 +656,8 @@ export class FootworkController {
       const landLoad = prog >= 0.34 ? smoothstep(0.34, 0.65, prog) * amp : 0;
       if (prog > 0.36 && prog < 0.44) {
         footstepImpact = true;
+        stepIntensity = Math.max(stepIntensity, 0.82 * amp);
+        this.landingDip = Math.max(this.landingDip, 0.22 * amp);
       }
 
       pose.hipYOffset = -0.085 + hopArc * 0.068 - landLoad * 0.115;
@@ -653,6 +718,12 @@ export class FootworkController {
         const nextHalf = Math.floor(this.stridePhase * 2);
         if (nextHalf !== this.lastHalfCycle && (speed > 2.2 || brakingIntensity > 0.45)) {
           footstepImpact = true;
+          stepIntensity = Math.max(
+            stepIntensity,
+            brakingIntensity > 0.45
+              ? clamp(0.55 + brakingIntensity * 0.4, 0, 1)
+              : clamp((speed - 2.0) / 3.8, 0.25, 0.50)
+          );
         }
         this.lastHalfCycle = nextHalf;
 
@@ -863,6 +934,8 @@ export class FootworkController {
       justJumped,
       justLanded,
       justDived,
+      justLunged,
+      stepIntensity,
       localVelFwd: vFwd,
       localVelRight: vRight,
       horizSpeed: speed,

@@ -1,7 +1,15 @@
 import './styles/main.css';
 import {
+  EYE_COLOR_CATALOG,
+  FACE_CATALOG,
+  FACIAL_HAIR_CATALOG,
+  HAIR_CATALOG,
+  HAIR_COLOR_CATALOG,
   OUTFIT_CATALOG,
   RACKET_CATALOG,
+  SHOE_CATALOG,
+  type OutfitPreset,
+  type ShoePreset,
 } from '@shared/constants.ts';
 import { COUNTRIES, getCountryByCode, renderCountryFlagSvg } from '@shared/countries.ts';
 import { buildScoreboardViewModel } from '@shared/scoreboard.ts';
@@ -18,7 +26,8 @@ import type {
   PartyState,
   UserAccountPublic,
 } from '@shared/types.ts';
-import type { CameraMode } from './engine/CameraRig.ts';
+import type { CameraMode, ShowcaseFocus } from './engine/CameraRig.ts';
+import { normalizeHairStyleId } from './engine/CharacterAppearance.ts';
 import { GameApp } from './engine/GameApp.ts';
 import type { GraphicsQuality } from './engine/GraphicsPipeline.ts';
 import { MatchStatsTracker } from './engine/MatchStatsTracker.ts';
@@ -55,11 +64,16 @@ function loadSavedLoadout(): CharacterLoadout {
     displayName: 'Player 1',
     countryCode: 'INT',
     skinTone: '#e0a984',
-    hairColor: '#18181b',
-    hairStyle: 'short',
+    faceId: FACE_CATALOG[0].id,
+    eyeColor: EYE_COLOR_CATALOG[0].hex,
+    facialHair: 'clean',
+    hairColor: HAIR_COLOR_CATALOG[0].hex,
+    hairStyle: 'quiff',
+    outfitId: OUTFIT_CATALOG[0].id,
     jerseyColor: OUTFIT_CATALOG[0].jerseyColor,
     shortsColor: OUTFIT_CATALOG[0].shortsColor,
-    shoeColor: OUTFIT_CATALOG[0].shoeColor,
+    shoeId: SHOE_CATALOG[0].id,
+    shoeColor: SHOE_CATALOG[0].upperColor,
     racketId: RACKET_CATALOG[0].id,
   };
 }
@@ -1300,6 +1314,9 @@ function selectMenuTab(target: 'solo' | 'party' | 'locker'): void {
   if (target === 'locker') {
     app.updateLocalLoadoutPreview(loadout);
     syncLockerPreviewHud();
+    document.querySelectorAll<HTMLButtonElement>('#lph-focus-group .lph-focus-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.focus === 'full');
+    });
   }
   menuOverlay.classList.toggle('mode-locker', target === 'locker');
   menuOverlay.classList.toggle('mode-party', target === 'party');
@@ -1477,6 +1494,18 @@ $('btn-confirm-ok').addEventListener('click', () => {
 pauseConfirmDialog.addEventListener('click', (e) => {
   if (e.target === pauseConfirmDialog) closeConfirmDialog();
 });
+
+const mobileCamBtn = document.getElementById('btn-mobile-cam');
+if (mobileCamBtn) {
+  mobileCamBtn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+  });
+  mobileCamBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!inMatch || !matchOverModal.classList.contains('hidden')) return;
+    app.cycleCamera();
+  });
+}
 
 const mobileMenuBtn = document.getElementById('btn-mobile-menu');
 if (mobileMenuBtn) {
@@ -1805,18 +1834,93 @@ function populateCountrySelect(sel: HTMLSelectElement, selectedCode: string): vo
   }
 }
 
+function findActiveOutfitPreset(): OutfitPreset | undefined {
+  if (loadout.outfitId) {
+    const byId = OUTFIT_CATALOG.find((o) => o.id === loadout.outfitId);
+    if (byId) return byId;
+  }
+  return OUTFIT_CATALOG.find(
+    (o) => o.jerseyColor.toLowerCase() === loadout.jerseyColor.toLowerCase()
+  );
+}
+
+function findActiveShoePreset(): ShoePreset {
+  if (loadout.shoeId) {
+    const byId = SHOE_CATALOG.find((s) => s.id === loadout.shoeId);
+    if (byId) return byId;
+  }
+  return (
+    SHOE_CATALOG.find((s) => s.upperColor.toLowerCase() === (loadout.shoeColor || '').toLowerCase()) ??
+    SHOE_CATALOG[0]
+  );
+}
+
+function renderKitThumbSvg(o: OutfitPreset): string {
+  const cutOverlay =
+    o.pattern === 'chevron'
+      ? `<path d="M13 12L24 19L35 12V7L24 14L13 7Z" fill="${o.secondaryColor}"/><path d="M13 12L24 19L35 12" stroke="${o.accentColor}" stroke-width="1.6" fill="none"/>`
+      : o.pattern === 'blade_trim'
+        ? `<path d="M13 7H35V14H13Z" fill="${o.secondaryColor}"/><line x1="24" y1="8" x2="24" y2="21" stroke="${o.accentColor}" stroke-width="1.5"/><line x1="13" y1="14" x2="35" y2="14" stroke="${o.accentColor}" stroke-width="1.2"/>`
+        : o.pattern === 'crown_yoke'
+          ? `<path d="M12 7H36L32 15L24 12L16 15Z" fill="${o.secondaryColor}"/><path d="M14 14.5L24 11.8L34 14.5" stroke="${o.accentColor}" stroke-width="1.5" fill="none"/>`
+          : o.pattern === 'speed_panel'
+            ? `<path d="M22 7H36L28 24H15Z" fill="${o.secondaryColor}" opacity="0.88"/><line x1="23" y1="8" x2="15" y2="24" stroke="${o.accentColor}" stroke-width="1.6"/>`
+            : o.pattern === 'split_pro'
+              ? `<path d="M12 7H29L18 30H13Z" fill="${o.secondaryColor}" opacity="0.9"/><line x1="29" y1="7" x2="18" y2="30" stroke="${o.accentColor}" stroke-width="1.5"/>`
+              : `<path d="M12 7H35L21 17H13Z" fill="${o.secondaryColor}" opacity="0.9"/><line x1="34" y1="8" x2="14" y2="20" stroke="${o.accentColor}" stroke-width="1.5"/>`;
+
+  return `
+    <svg class="kit-thumb-svg" viewBox="0 0 48 44" fill="none" aria-hidden="true">
+      <path d="M14 7L6 13L10 20L14 17V30H34V17L38 20L42 13L34 7H28.5C27.4 9.5 20.6 9.5 19.5 7H14Z" fill="${o.jerseyColor}" stroke="rgba(255,255,255,0.22)" stroke-width="1.2" stroke-linejoin="round"/>
+      ${cutOverlay}
+      <path d="M19.5 7C20.6 9.6 27.4 9.6 28.5 7" stroke="${o.accentColor}" stroke-width="1.4" fill="none"/>
+      <path d="M14.5 31.5H33.5L35 41H26.5L24 36.2L21.5 41H13L14.5 31.5Z" fill="${o.shortsColor}" stroke="rgba(255,255,255,0.22)" stroke-width="1.1" stroke-linejoin="round"/>
+      <line x1="33.5" y1="33" x2="34.5" y2="40" stroke="${o.accentColor}" stroke-width="1.4" stroke-linecap="round"/>
+    </svg>`;
+}
+
+function renderShoeThumbSvg(s: ShoePreset): string {
+  return `
+    <svg class="shoe-thumb-svg" viewBox="0 0 56 36" fill="none" aria-hidden="true">
+      <path d="M5 24.5C5 18 9 14.5 13 11.5L18 14.5C21.5 16.5 26 14 28.5 12L39.5 18.5C46 20 51 22 51 25.8H5Z" fill="${s.upperColor}" stroke="rgba(255,255,255,0.22)" stroke-width="1.1" stroke-linejoin="round"/>
+      <path d="M5.5 24.5H51V28C51 28.8 50.2 29.5 49.2 29.5H6.5C5.7 29.5 5 28.8 5 28Z" fill="#e2e8f0"/>
+      <path d="M4.8 29H51.4V31.4C51.4 32.1 50.7 32.5 49.8 32.5H6.4C5.4 32.5 4.8 32 4.8 31.2Z" fill="${s.soleColor}"/>
+      <path d="M19 25.2C22 19.8 28 17.2 35.5 20.5L32.5 25.2H19Z" fill="${s.cageColor}" opacity="0.95"/>
+      <path d="M22.5 23.6L34.5 19.8" stroke="${s.accentColor}" stroke-width="1.9" stroke-linecap="round"/>
+      <path d="M26 13.8L34.5 18.2" stroke="${s.accentColor}" stroke-width="1.3" stroke-dasharray="2 2.2" stroke-linecap="round"/>
+      <rect x="8.5" y="25.5" width="7" height="2.4" rx="1" fill="${s.accentColor}"/>
+    </svg>`;
+}
+
+function renderRacketThumbSvg(frameColor: string, accentColor: string, gripColor: string): string {
+  return `
+    <svg class="racket-thumb-svg" viewBox="0 0 36 44" fill="none" aria-hidden="true">
+      <ellipse cx="18" cy="14" rx="9.5" ry="11.5" fill="rgba(255,255,255,0.03)" stroke="${frameColor}" stroke-width="2.6"/>
+      <path d="M11.5 9.5A9 11 0 0 1 24.5 9.5" stroke="${accentColor}" stroke-width="1.8" stroke-linecap="round"/>
+      <line x1="18" y1="3.5" x2="18" y2="24.5" stroke="rgba(226,232,240,0.28)" stroke-width="0.8"/>
+      <line x1="13.5" y1="5.5" x2="13.5" y2="22.5" stroke="rgba(226,232,240,0.24)" stroke-width="0.8"/>
+      <line x1="22.5" y1="5.5" x2="22.5" y2="22.5" stroke="rgba(226,232,240,0.24)" stroke-width="0.8"/>
+      <line x1="10" y1="14" x2="26" y2="14" stroke="rgba(226,232,240,0.28)" stroke-width="0.8"/>
+      <line x1="11" y1="9.5" x2="25" y2="9.5" stroke="rgba(226,232,240,0.22)" stroke-width="0.8"/>
+      <line x1="11" y1="18.5" x2="25" y2="18.5" stroke="rgba(226,232,240,0.22)" stroke-width="0.8"/>
+      <line x1="18" y1="25.5" x2="18" y2="33.5" stroke="${frameColor}" stroke-width="2.4" stroke-linecap="round"/>
+      <rect x="16.2" y="33" width="3.6" height="9" rx="1.2" fill="${gripColor}" stroke="rgba(255,255,255,0.2)" stroke-width="0.8"/>
+    </svg>`;
+}
+
 function syncLockerPreviewHud(): void {
   const code = (loadout.countryCode || 'INT').toUpperCase();
   const flagEl = document.getElementById('lph-flag');
   if (flagEl) flagEl.innerHTML = renderCountryFlagSvg(code, 'member-flag-svg');
   const nameEl = document.getElementById('lph-name');
   if (nameEl) nameEl.textContent = (loadout.displayName || 'Player 1').toUpperCase();
-  const kit = OUTFIT_CATALOG.find(
-    (o) => o.jerseyColor.toLowerCase() === loadout.jerseyColor.toLowerCase()
-  );
+  const kit = findActiveOutfitPreset();
+  const shoe = findActiveShoePreset();
   const racket = RACKET_CATALOG.find((r) => r.id === loadout.racketId) ?? RACKET_CATALOG[0];
   const kitEl = document.getElementById('lph-kit');
   if (kitEl) kitEl.textContent = `Kit: ${kit ? kit.name : 'Custom'}`;
+  const shoeEl = document.getElementById('lph-shoes');
+  if (shoeEl) shoeEl.textContent = shoe.name;
   const racketEl = document.getElementById('lph-racket');
   if (racketEl) racketEl.textContent = racket.name;
 }
@@ -1829,8 +1933,36 @@ function updateCountryPreviews(): void {
 }
 
 function syncOutfitSelectionUI(): void {
-  outfitList.querySelectorAll<HTMLButtonElement>('.chip-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.jersey === loadout.jerseyColor);
+  const activeKit = findActiveOutfitPreset();
+  const activeShoe = findActiveShoePreset();
+  const activeFaceId = loadout.faceId || FACE_CATALOG[0].id;
+  const activeFacialHair = loadout.facialHair || 'clean';
+  const activeHairStyle = normalizeHairStyleId(loadout.hairStyle);
+  const activeHairColor = (loadout.hairColor || HAIR_COLOR_CATALOG[0].hex).toLowerCase();
+  const activeEyeColor = (loadout.eyeColor || EYE_COLOR_CATALOG[0].hex).toLowerCase();
+
+  faceList.querySelectorAll<HTMLButtonElement>('.appear-card').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.faceId === activeFaceId);
+  });
+  facialHairList.querySelectorAll<HTMLButtonElement>('.seg').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.facialHair === activeFacialHair);
+  });
+  hairList.querySelectorAll<HTMLButtonElement>('.appear-card').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.hairStyle === activeHairStyle);
+  });
+  hairColorWrap.querySelectorAll<HTMLButtonElement>('.skin-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.hairColor?.toLowerCase() === activeHairColor);
+  });
+  eyeColorWrap.querySelectorAll<HTMLButtonElement>('.skin-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.eyeColor?.toLowerCase() === activeEyeColor);
+  });
+  outfitList.querySelectorAll<HTMLButtonElement>('.kit-card').forEach((btn) => {
+    const matchById = activeKit ? btn.dataset.outfitId === activeKit.id : false;
+    const matchByColor = btn.dataset.jersey?.toLowerCase() === loadout.jerseyColor.toLowerCase();
+    btn.classList.toggle('active', matchById || (!loadout.outfitId && matchByColor));
+  });
+  shoeList.querySelectorAll<HTMLButtonElement>('.shoe-card').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.shoeId === activeShoe.id);
   });
   skinWrap.querySelectorAll<HTMLButtonElement>('.skin-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tone === loadout.skinTone);
@@ -1969,20 +2101,123 @@ lockerCountrySelect.addEventListener('change', () => {
   scheduleServerProfileSync(false);
 });
 
+function setFocusCamera(focus: ShowcaseFocus): void {
+  document.querySelectorAll<HTMLButtonElement>('#lph-focus-group .lph-focus-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.focus === focus);
+  });
+  app.setShowcaseFocus(focus);
+}
+
+function commitAppearanceEdit(focus?: ShowcaseFocus): void {
+  saveLoadout(loadout);
+  syncOutfitSelectionUI();
+  syncLockerPreviewHud();
+  app.updateLocalLoadoutPreview(loadout);
+  if (activeParty) mp.updateLoadout({ ...loadout });
+  scheduleServerProfileSync(false);
+  if (focus) setFocusCamera(focus);
+}
+
+const faceList = $('face-list');
+FACE_CATALOG.forEach((f) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'appear-card';
+  btn.dataset.faceId = f.id;
+  btn.innerHTML = `<strong>${f.name}</strong><span>${f.tag}</span>`;
+  btn.addEventListener('click', () => {
+    loadout.faceId = f.id;
+    commitAppearanceEdit('head');
+  });
+  faceList.appendChild(btn);
+});
+
+const facialHairList = $('facial-hair-list');
+const facialShortLabels: Record<string, string> = {
+  clean: 'Clean',
+  stubble: 'Stubble',
+  goatee: 'Goatee',
+  short_beard: 'Beard',
+};
+FACIAL_HAIR_CATALOG.forEach((fh) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'seg';
+  btn.dataset.facialHair = fh.id;
+  btn.textContent = facialShortLabels[fh.id] ?? fh.name;
+  btn.title = `${fh.name} (${fh.tag})`;
+  btn.addEventListener('click', () => {
+    loadout.facialHair = fh.id;
+    commitAppearanceEdit('head');
+  });
+  facialHairList.appendChild(btn);
+});
+
+const hairList = $('hair-list');
+HAIR_CATALOG.forEach((h) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'appear-card';
+  btn.dataset.hairStyle = h.id;
+  btn.innerHTML = `<strong>${h.name}</strong><span>${h.tag}</span>`;
+  btn.addEventListener('click', () => {
+    loadout.hairStyle = h.id;
+    commitAppearanceEdit('head');
+  });
+  hairList.appendChild(btn);
+});
+
+const hairColorWrap = $('hair-color-swatches');
+HAIR_COLOR_CATALOG.forEach((hc) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'skin-btn';
+  btn.dataset.hairColor = hc.hex;
+  btn.title = hc.name;
+  btn.style.background = hc.hex;
+  btn.addEventListener('click', () => {
+    loadout.hairColor = hc.hex;
+    commitAppearanceEdit('head');
+  });
+  hairColorWrap.appendChild(btn);
+});
+
+const eyeColorWrap = $('eye-color-swatches');
+EYE_COLOR_CATALOG.forEach((ec) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'skin-btn';
+  btn.dataset.eyeColor = ec.hex;
+  btn.title = ec.name;
+  btn.style.background = `radial-gradient(circle, #0b0d12 24%, ${ec.hex} 30%, ${ec.hex} 68%, #0f172a 100%)`;
+  btn.addEventListener('click', () => {
+    loadout.eyeColor = ec.hex;
+    commitAppearanceEdit('head');
+  });
+  eyeColorWrap.appendChild(btn);
+});
+
 const outfitList = $('outfit-list');
 OUTFIT_CATALOG.forEach((o) => {
   const btn = document.createElement('button');
-  btn.className = 'chip-btn';
+  btn.type = 'button';
+  btn.className = 'kit-card';
+  btn.dataset.outfitId = o.id;
   btn.dataset.jersey = o.jerseyColor;
-  if (o.jerseyColor === loadout.jerseyColor) btn.classList.add('active');
-  btn.innerHTML = `<span class="swatch" style="background:${o.jerseyColor}"></span><span>${o.name}</span>`;
+  btn.innerHTML = `
+    ${renderKitThumbSvg(o)}
+    <div class="kit-copy">
+      <strong>${o.name}</strong>
+      <span>${o.series}</span>
+    </div>
+    <span class="kit-accent-pip" style="background:${o.accentColor}"></span>
+  `;
   btn.addEventListener('click', () => {
-    outfitList.querySelectorAll('.chip-btn').forEach((c) => c.classList.remove('active'));
-    btn.classList.add('active');
+    loadout.outfitId = o.id;
     loadout.jerseyColor = o.jerseyColor;
     loadout.shortsColor = o.shortsColor;
-    loadout.shoeColor = o.shoeColor;
     saveLoadout(loadout);
+    syncOutfitSelectionUI();
     syncLockerPreviewHud();
     app.updateLocalLoadoutPreview(loadout);
     if (activeParty) mp.updateLoadout({ ...loadout });
@@ -1991,10 +2226,38 @@ OUTFIT_CATALOG.forEach((o) => {
   outfitList.appendChild(btn);
 });
 
+const shoeList = $('shoe-list');
+SHOE_CATALOG.forEach((s) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'shoe-card';
+  btn.dataset.shoeId = s.id;
+  btn.innerHTML = `
+    ${renderShoeThumbSvg(s)}
+    <div class="shoe-copy">
+      <strong>${s.name}</strong>
+      <span>${s.tag}</span>
+    </div>
+    <span class="shoe-swatch-pill" style="background:linear-gradient(135deg, ${s.upperColor} 45%, ${s.accentColor} 45%, ${s.soleColor} 100%)"></span>
+  `;
+  btn.addEventListener('click', () => {
+    loadout.shoeId = s.id;
+    loadout.shoeColor = s.upperColor;
+    saveLoadout(loadout);
+    syncOutfitSelectionUI();
+    syncLockerPreviewHud();
+    app.updateLocalLoadoutPreview(loadout);
+    if (activeParty) mp.updateLoadout({ ...loadout });
+    scheduleServerProfileSync(false);
+  });
+  shoeList.appendChild(btn);
+});
+
 const skinSwatches = ['#f5d0b5', '#e0a984', '#c68b59', '#9c6644', '#6b4226'];
 const skinWrap = $('skin-swatches');
 skinSwatches.forEach((tone) => {
   const btn = document.createElement('button');
+  btn.type = 'button';
   btn.className = 'skin-btn';
   btn.dataset.tone = tone;
   btn.style.background = tone;
@@ -2014,12 +2277,29 @@ skinSwatches.forEach((tone) => {
 const racketList = $('racket-list');
 RACKET_CATALOG.forEach((r) => {
   const btn = document.createElement('button');
+  btn.type = 'button';
   btn.className = 'racket-card';
   btn.dataset.racketId = r.id;
   if (r.id === loadout.racketId) btn.classList.add('active');
+  const pwrVal = Math.round(r.powerBonus * 100);
+  const ctrlVal = Math.round(r.controlBonus * 100);
+  const spdVal = Math.round(r.speedBonus * 100);
+  const pwrPct = Math.min(100, Math.max(20, Math.round((r.powerBonus - 0.88) * 450)));
+  const ctrlPct = Math.min(100, Math.max(20, Math.round((r.controlBonus - 0.88) * 450)));
+  const spdPct = Math.min(100, Math.max(20, Math.round((r.speedBonus - 0.88) * 450)));
   btn.innerHTML = `
-    <strong>${r.name}</strong>
-    <span>PWR ${Math.round(r.powerBonus * 100)} • CTRL ${Math.round(r.controlBonus * 100)} • SPD ${Math.round(r.speedBonus * 100)}</span>
+    <div class="rk-head-row">
+      ${renderRacketThumbSvg(r.frameColor, r.accentColor, r.gripColor)}
+      <div class="rk-meta">
+        <span class="rk-brand">${r.brand.toUpperCase()}</span>
+        <strong>${r.name}</strong>
+      </div>
+    </div>
+    <div class="rk-bars">
+      <div class="rk-bar"><em>PWR</em><i><b style="width:${pwrPct}%;background:${r.accentColor}"></b></i><span>${pwrVal}</span></div>
+      <div class="rk-bar"><em>CTRL</em><i><b style="width:${ctrlPct}%;background:#38bdf8"></b></i><span>${ctrlVal}</span></div>
+      <div class="rk-bar"><em>SPD</em><i><b style="width:${spdPct}%;background:#00d49a"></b></i><span>${spdVal}</span></div>
+    </div>
   `;
   btn.addEventListener('click', () => {
     racketList.querySelectorAll('.racket-card').forEach((c) => c.classList.remove('active'));
@@ -2033,6 +2313,19 @@ RACKET_CATALOG.forEach((r) => {
   });
   racketList.appendChild(btn);
 });
+
+document.querySelectorAll<HTMLButtonElement>('#lph-focus-group .lph-focus-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const focus = (btn.dataset.focus as ShowcaseFocus) || 'full';
+    document.querySelectorAll<HTMLButtonElement>('#lph-focus-group .lph-focus-btn').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    app.setShowcaseFocus(focus);
+  });
+});
+
+syncOutfitSelectionUI();
+syncLockerPreviewHud();
 
 // =========================================================
 // ATHLETE ACCOUNT SIGN UP / SIGN IN MODAL LOGIC

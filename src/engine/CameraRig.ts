@@ -4,6 +4,7 @@ import type { PlayerSimState, ShuttleSimState, TeamSide } from '@shared/types.ts
 import type { ReplayCameraAngle } from './ReplaySystem.ts';
 
 export type CameraMode = 'behind' | 'broadcast' | 'dynamic' | 'tactical' | 'free';
+export type ShowcaseFocus = 'full' | 'head' | 'kit' | 'shoes';
 
 const ZOOM_STORAGE_KEY = 'badminton-go-zoom-v1';
 const LEGACY_ZOOM_KEY = 'apex-shuttle-zoom-v1';
@@ -26,6 +27,7 @@ export class CameraRig {
   private showcaseMode = false;
   private showcaseOrbitAngle = 0;
   private showcasePauseAutoTimer = 0;
+  private showcaseFocus: ShowcaseFocus = 'full';
 
   private pos = new THREE.Vector3(0, 4.2, -9.8);
   private look = new THREE.Vector3(0, 1.0, 1.2);
@@ -54,8 +56,25 @@ export class CameraRig {
   public setShowcaseMode(enabled: boolean): void {
     this.showcaseMode = enabled;
     if (enabled) {
-      this.showcaseOrbitAngle = 0.42; // 3/4 front view highlighting hair, chest flag, kit & racket
+      this.showcaseOrbitAngle = 0.42; // 3/4 front view highlighting chest flag, kit, shoes & racket
       this.showcasePauseAutoTimer = 0;
+      this.showcaseFocus = 'full';
+    }
+  }
+
+  public setShowcaseFocus(focus: ShowcaseFocus): void {
+    this.showcaseFocus = focus;
+    if (focus === 'head') {
+      // Classic 3/4 front portrait angle framing eyes, brow, beard & hairstyle cleanly
+      this.showcaseOrbitAngle = 0.24;
+      this.showcasePauseAutoTimer = 9.0;
+    } else if (focus === 'shoes') {
+      // Classic 3/4 lateral sneaker showcase angle highlighting claw cage, midsole & gum outsole
+      this.showcaseOrbitAngle = 0.92;
+      this.showcasePauseAutoTimer = 2.8;
+    } else if (focus === 'kit') {
+      this.showcaseOrbitAngle = 0.34;
+      this.showcasePauseAutoTimer = 2.2;
     }
   }
 
@@ -174,19 +193,38 @@ export class CameraRig {
         this.showcaseOrbitAngle += dt * 0.32;
       }
       const isPortrait = this.camera.aspect < 1;
-      const dist = isPortrait ? 2.85 : 2.48;
-      // Camera right vector = (cos(angle), 0, -sin(angle)); shifting cam+look right keeps character squarely in left stage!
-      const lateralShift = isPortrait ? 0 : 0.62;
+      let dist = isPortrait ? 4.45 : 2.66;
+      let camHeight = isPortrait ? 0.96 : 1.24;
+      let lookHeight = isPortrait ? -0.18 : 0.90;
+      let lateralShift = isPortrait ? 0 : 0.64;
+
+      if (this.showcaseFocus === 'head') {
+        dist = isPortrait ? 1.42 : 0.96;
+        camHeight = isPortrait ? 1.46 : 1.52;
+        lookHeight = isPortrait ? 1.04 : 1.44;
+        lateralShift = isPortrait ? 0 : 0.16;
+      } else if (this.showcaseFocus === 'shoes') {
+        dist = isPortrait ? 1.52 : 1.28;
+        camHeight = isPortrait ? 0.24 : 0.40;
+        lookHeight = isPortrait ? -0.22 : 0.14;
+        lateralShift = isPortrait ? 0 : 0.34;
+      } else if (this.showcaseFocus === 'kit') {
+        dist = isPortrait ? 2.25 : 1.85;
+        camHeight = isPortrait ? 1.12 : 1.38;
+        lookHeight = isPortrait ? 0.62 : 1.18;
+        lateralShift = isPortrait ? 0 : 0.48;
+      }
+
       const rightX = Math.cos(this.showcaseOrbitAngle);
       const rightZ = -Math.sin(this.showcaseOrbitAngle);
       this.targetPos.set(
         px + Math.sin(this.showcaseOrbitAngle) * dist + rightX * lateralShift,
-        py + (isPortrait ? 1.52 : 1.38),
+        py + camHeight,
         pz + Math.cos(this.showcaseOrbitAngle) * dist + rightZ * lateralShift
       );
       this.targetLook.set(
         px + rightX * lateralShift * 0.92,
-        py + (isPortrait ? 0.88 : 1.05),
+        py + lookHeight,
         pz + rightZ * lateralShift * 0.92
       );
     } else if (this.mode === 'broadcast') {

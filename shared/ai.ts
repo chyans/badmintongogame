@@ -110,7 +110,7 @@ export function computeAIInput(
     return input;
   }
 
-  if (phase !== 'serve_flight' && phase !== 'rally') {
+  if ((phase !== 'serve_flight' && phase !== 'rally') || !shuttle.active || !shuttle.inPlay || shuttle.netFaulted) {
     return input;
   }
 
@@ -253,10 +253,10 @@ export function computeAIInput(
     ai.stamina >= 54 &&
     ai.consecutiveSmashes < 2 &&
     Math.abs(shuttle.pos.z) >= 3.8 &&
-    distShuttleXZ <= 1.25 &&
-    shuttle.pos.y >= 2.65 &&
+    distShuttleXZ <= 1.04 &&
+    shuttle.pos.y >= 2.70 &&
     shuttle.pos.y <= 3.55 &&
-    shuttle.vel.y < 0.8 &&
+    shuttle.vel.y < 0.4 &&
     Math.abs(Math.cos(simTime * 19.7)) < profile.smashRate * 0.42
   ) {
     input.jump = true;
@@ -414,10 +414,10 @@ export function computeAIInput(
           : 0.76
         : 0.90;
 
-    if (!canShotReachShuttleSide(chosen, localRight, localFwd, shuttle.pos.y)) {
+    if (!canShotReachShuttleSide(chosen, localRight, localFwd, shuttle.pos.y, ai.lungeTimer > 0, !ai.grounded)) {
       chosen = localRight < -0.15 ? 'backhand' : myDistNet < 2.25 ? 'lift' : 'clear';
     }
-    if (canShotReachShuttleSide(chosen, localRight, localFwd, shuttle.pos.y)) {
+    if (canShotReachShuttleSide(chosen, localRight, localFwd, shuttle.pos.y, ai.lungeTimer > 0, !ai.grounded)) {
       input.shotRequest = chosen;
       input.shotCharge = Math.max(0.18, Math.min(maxSafeCharge, rawCharge));
     }

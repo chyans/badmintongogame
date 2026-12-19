@@ -241,6 +241,9 @@ export class GraphicsPipeline {
       this.initComposer(desiredSamples);
     }
 
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || (navigator.maxTouchPoints ?? 0) > 0);
     if (quality === 'low') {
       this.usePostProcessing = false;
       this.renderer.setPixelRatio(Math.min(dpr, 1.0) * this.resolutionScale);
@@ -248,7 +251,7 @@ export class GraphicsPipeline {
       this.scene.environmentIntensity = 0.54;
     } else if (quality === 'medium') {
       this.usePostProcessing = false;
-      this.renderer.setPixelRatio(Math.min(dpr, 1.25) * this.resolutionScale);
+      this.renderer.setPixelRatio(Math.min(dpr, isTouchDevice ? 1.15 : 1.25) * this.resolutionScale);
       this.renderer.shadowMap.enabled = true;
       this.scene.environmentIntensity = 0.70;
     } else if (quality === 'high') {
@@ -298,27 +301,27 @@ export class GraphicsPipeline {
     }
     this.adaptAccumMs += frameMs;
     this.adaptFrames += 1;
-    if (this.adaptFrames < 45) return;
+    if (this.adaptFrames < 30) return;
 
     const avgMs = this.adaptAccumMs / this.adaptFrames;
     this.adaptAccumMs = 0;
     this.adaptFrames = 0;
 
-    if (avgMs > 22.0) {
-      // If FPS is severely low (< 25 FPS) on High/Ultra HalfFloat post-processing, drop to Medium directly first!
-      if (avgMs > 40.0 && (this.quality === 'high' || this.quality === 'ultra')) {
+    if (avgMs > 20.5) {
+      // If FPS is severely low (< 28 FPS) on High/Ultra HalfFloat post-processing, drop to Medium directly first!
+      if (avgMs > 35.0 && (this.quality === 'high' || this.quality === 'ultra')) {
         this.quality = 'medium';
         this.resolutionScale = 1.0;
         this.applyQualityAndScale();
-        this.adaptCooldownSec = 2.0;
+        this.adaptCooldownSec = 1.8;
         this.onAutoQualityAdjust?.('medium', this.resolutionScale);
         return;
       }
-      // Sustained < 45 FPS: reduce resolution scale first to preserve effects/shadows
-      if (this.resolutionScale > 0.78) {
-        this.resolutionScale = Math.max(0.75, Math.round((this.resolutionScale - 0.12) * 100) / 100);
+      // Sustained < 49 FPS: reduce resolution scale smoothly first to preserve shadows
+      if (this.resolutionScale > 0.74) {
+        this.resolutionScale = Math.max(0.72, Math.round((this.resolutionScale - 0.14) * 100) / 100);
         this.applyQualityAndScale();
-        this.adaptCooldownSec = 2.0;
+        this.adaptCooldownSec = 1.8;
         this.onAutoQualityAdjust?.(this.quality, this.resolutionScale);
         return;
       }

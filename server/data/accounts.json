@@ -31,13 +31,15 @@
       "loadout": {
         "displayName": "Nic Chan",
         "countryCode": "IDN",
-        "skinTone": "#f5d0b5",
+        "skinTone": "#e0a984",
         "hairColor": "#18181b",
         "hairStyle": "short",
-        "jerseyColor": "#18181b",
-        "shortsColor": "#09090b",
-        "shoeColor": "#f59e0b",
-        "racketId": "voltric-pro"
+        "jerseyColor": "#067a5f",
+        "shortsColor": "#0f172a",
+        "shoeColor": "#122146",
+        "racketId": "imperial-gold",
+        "outfitId": "emerald-open",
+        "shoeId": "royal-cushion"
       },
       "createdAt": "2026-12-18T15:28:48.405Z"
     }

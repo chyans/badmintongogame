@@ -11,6 +11,10 @@ function lerpYaw(a: number, b: number, t: number): number {
   return a + diff * t;
 }
 
+const scratchPos = { x: 0, y: 0, z: 0 };
+const scratchVel = { x: 0, y: 0, z: 0 };
+const scratchDir = { x: 0, y: 0, z: 1 };
+
 /**
  * Smoothly interpolates two authoritative MatchSnapshots without allocating per-frame garbage.
  */
@@ -114,30 +118,33 @@ export function interpolateSnapshots(
     sa.clippedNet === sb.clippedNet &&
     sb.timeSinceHit >= sa.timeSinceHit;
 
-  const sSrc = sameFlight || useLatestDiscrete ? sb : sa;
-  Object.assign(scratchShuttle, sSrc);
-  if (sameFlight || (!sa.active && !sb.active && sa.waitingForServe && sb.waitingForServe)) {
-    scratchShuttle.pos = {
-      x: lerp(sa.pos.x, sb.pos.x, t),
-      y: lerp(sa.pos.y, sb.pos.y, t),
-      z: lerp(sa.pos.z, sb.pos.z, t),
-    };
-    scratchShuttle.vel = {
-      x: lerp(sa.vel.x, sb.vel.x, t),
-      y: lerp(sa.vel.y, sb.vel.y, t),
-      z: lerp(sa.vel.z, sb.vel.z, t),
-    };
-    scratchShuttle.dir = {
-      x: lerp(sa.dir.x, sb.dir.x, t),
-      y: lerp(sa.dir.y, sb.dir.y, t),
-      z: lerp(sa.dir.z, sb.dir.z, t),
-    };
-    scratchShuttle.timeSinceHit = lerp(sa.timeSinceHit, sb.timeSinceHit, t);
-  } else {
-    scratchShuttle.pos = { ...sSrc.pos };
-    scratchShuttle.vel = { ...sSrc.vel };
-    scratchShuttle.dir = { ...sSrc.dir };
-  }
+    const sSrc = sameFlight || useLatestDiscrete ? sb : sa;
+    Object.assign(scratchShuttle, sSrc);
+    scratchShuttle.pos = scratchPos;
+    scratchShuttle.vel = scratchVel;
+    scratchShuttle.dir = scratchDir;
+    if (sameFlight || (!sa.active && !sb.active && sa.waitingForServe && sb.waitingForServe)) {
+      scratchShuttle.pos.x = lerp(sa.pos.x, sb.pos.x, t);
+      scratchShuttle.pos.y = lerp(sa.pos.y, sb.pos.y, t);
+      scratchShuttle.pos.z = lerp(sa.pos.z, sb.pos.z, t);
+      scratchShuttle.vel.x = lerp(sa.vel.x, sb.vel.x, t);
+      scratchShuttle.vel.y = lerp(sa.vel.y, sb.vel.y, t);
+      scratchShuttle.vel.z = lerp(sa.vel.z, sb.vel.z, t);
+      scratchShuttle.dir.x = lerp(sa.dir.x, sb.dir.x, t);
+      scratchShuttle.dir.y = lerp(sa.dir.y, sb.dir.y, t);
+      scratchShuttle.dir.z = lerp(sa.dir.z, sb.dir.z, t);
+      scratchShuttle.timeSinceHit = lerp(sa.timeSinceHit, sb.timeSinceHit, t);
+    } else {
+      scratchShuttle.pos.x = sSrc.pos.x;
+      scratchShuttle.pos.y = sSrc.pos.y;
+      scratchShuttle.pos.z = sSrc.pos.z;
+      scratchShuttle.vel.x = sSrc.vel.x;
+      scratchShuttle.vel.y = sSrc.vel.y;
+      scratchShuttle.vel.z = sSrc.vel.z;
+      scratchShuttle.dir.x = sSrc.dir.x;
+      scratchShuttle.dir.y = sSrc.dir.y;
+      scratchShuttle.dir.z = sSrc.dir.z;
+    }
 
   return {
     tick: b.tick,
@@ -157,22 +164,24 @@ export function interpolateSnapshots(
 }
 
 interface BufferedSnapshot {
-  serverMs: number;
+  simMs: number;
   recvMs: number;
   snap: MatchSnapshot;
 }
 
 /**
- * Adaptive snapshot jitter buffer & dead-reckoning shuttle extrapolator for butter-smooth
- * 60/120/144 FPS online multiplayer regardless of network jitter.
+ * Adaptive snapshot jitter buffer & monotonic time-dilated physics interpolator for
+ * butter-smooth 60/120/144 FPS online multiplayer even over high-jitter internet connections.
  */
 export class OnlineSnapshotBuffer {
   private entries: BufferedSnapshot[] = [];
   private clockOffsetMs: number | null = null;
   private prevRecvMs = 0;
-  private prevServerMs = 0;
+  private prevSimMs = 0;
   private arrivalJitterMs = 4;
-  public interpDelayMs = 40;
+  private playheadSimMs: number | null = null;
+  private prevSampleNowMs: number | null = null;
+  public interpDelayMs = 48;
 
   private scratchPlayers: PlayerSimState[] = [];
   private scratchShuttle: ShuttleSimState = {
@@ -196,9 +205,11 @@ export class OnlineSnapshotBuffer {
     this.entries.length = 0;
     this.clockOffsetMs = null;
     this.prevRecvMs = 0;
-    this.prevServerMs = 0;
+    this.prevSimMs = 0;
     this.arrivalJitterMs = 4;
-    this.interpDelayMs = 40;
+    this.playheadSimMs = null;
+    this.prevSampleNowMs = null;
+    this.interpDelayMs = 48;
   }
 
   public get bufferLength(): number {
@@ -206,40 +217,51 @@ export class OnlineSnapshotBuffer {
   }
 
   public push(snap: MatchSnapshot, recvMs: number): void {
-    const serverMs = snap.serverTimeMs ?? snap.time * 1000;
-    const rawOffset = recvMs - serverMs;
+    // Anchor strictly to authoritative monotonic simulation clock (snap.time * 1000) so server OS timer
+    // wake jitter on shared cloud CPUs never distorts physical velocity during interpolation.
+    const simMs = snap.time > 0 || this.entries.length === 0 ? snap.time * 1000 : (snap.serverTimeMs ?? snap.time * 1000);
+    const rawOffset = recvMs - simMs;
 
     if (this.clockOffsetMs === null) {
       this.clockOffsetMs = rawOffset;
     } else {
-      // Track lowest-latency clock offset rapidly while resisting spike upward jumps
-      const rate = rawOffset < this.clockOffsetMs ? 0.25 : 0.04;
+      // Smoothly converge toward the lowest-latency baseline without sudden backward/forward snaps
+      const rate = rawOffset < this.clockOffsetMs ? 0.08 : 0.018;
       this.clockOffsetMs += (rawOffset - this.clockOffsetMs) * rate;
     }
 
     if (this.prevRecvMs > 0) {
       const dRecv = recvMs - this.prevRecvMs;
-      const dSrv = serverMs - this.prevServerMs;
-      if (dSrv > 0 && dSrv < 200) {
-        const j = Math.abs(dRecv - dSrv);
-        this.arrivalJitterMs = this.arrivalJitterMs * 0.82 + j * 0.18;
-        this.interpDelayMs = Math.max(36, Math.min(82, 36 + this.arrivalJitterMs * 1.35));
+      const dSim = simMs - this.prevSimMs;
+      if (dSim > 0 && dSim < 220) {
+        const j = Math.abs(dRecv - dSim);
+        // Fast attack on jitter spikes, gentle decay so buffer margin stays resilient on internet Wi-Fi/4G
+        const jWeight = j > this.arrivalJitterMs ? 0.25 : 0.05;
+        this.arrivalJitterMs = this.arrivalJitterMs * (1 - jWeight) + j * jWeight;
+        const targetDelay = Math.max(50, Math.min(120, 46 + this.arrivalJitterMs * 1.45));
+        this.interpDelayMs += (targetDelay - this.interpDelayMs) * 0.14;
       }
     }
     this.prevRecvMs = recvMs;
-    this.prevServerMs = serverMs;
+    this.prevSimMs = simMs;
 
-    // Insert in order, ignore stale out-of-order packets
+    // Insert in order; handle match clock reset cleanly if simMs restarts
     const last = this.entries[this.entries.length - 1];
-    if (last && serverMs < last.serverMs) return;
-    if (last && serverMs === last.serverMs) {
+    if (last && simMs < last.simMs - 500) {
+      this.reset();
+      this.clockOffsetMs = rawOffset;
+      this.prevRecvMs = recvMs;
+      this.prevSimMs = simMs;
+    } else if (last && simMs < last.simMs) {
+      return;
+    } else if (last && Math.abs(simMs - last.simMs) < 0.05) {
       last.snap = snap;
       last.recvMs = recvMs;
       return;
     }
 
-    this.entries.push({ serverMs, recvMs, snap });
-    if (this.entries.length > 10) {
+    this.entries.push({ simMs, recvMs, snap });
+    if (this.entries.length > 16) {
       this.entries.shift();
     }
   }
@@ -251,18 +273,35 @@ export class OnlineSnapshotBuffer {
       return this.entries[len - 1].snap;
     }
 
-    const renderServerMs = nowMs - this.clockOffsetMs - this.interpDelayMs;
+    const targetSimMs = nowMs - this.clockOffsetMs - this.interpDelayMs;
+    if (this.playheadSimMs === null || this.prevSampleNowMs === null) {
+      this.playheadSimMs = targetSimMs;
+      this.prevSampleNowMs = nowMs;
+    } else {
+      const dtMs = Math.max(0, Math.min(100, nowMs - this.prevSampleNowMs));
+      this.prevSampleNowMs = nowMs;
+      const driftMs = targetSimMs - this.playheadSimMs;
+      if (Math.abs(driftMs) > 220) {
+        this.playheadSimMs = targetSimMs;
+      } else {
+        // Monotonic time-dilation: smoothly stretch/compress playback speed (0.90x..1.12x) without ever stepping backward
+        const rate = Math.max(0.9, Math.min(1.12, 1 + driftMs * 0.0045));
+        this.playheadSimMs += dtMs * rate;
+      }
+    }
 
-    // Keep at least one frame before renderServerMs for interpolation
-    while (this.entries.length >= 3 && this.entries[1].serverMs <= renderServerMs) {
+    const renderSimMs = this.playheadSimMs;
+
+    // Keep at least one frame before renderSimMs for interpolation
+    while (this.entries.length >= 3 && this.entries[1].simMs <= renderSimMs) {
       this.entries.shift();
     }
 
     const first = this.entries[0];
     const second = this.entries[1];
-    if (second && renderServerMs <= second.serverMs) {
-      const span = Math.max(1, second.serverMs - first.serverMs);
-      const t = Math.max(0, Math.min(1, (renderServerMs - first.serverMs) / span));
+    if (second && renderSimMs <= second.simMs) {
+      const span = Math.max(1, second.simMs - first.simMs);
+      const t = Math.max(0, Math.min(1, (renderSimMs - first.simMs) / span));
       return interpolateSnapshots(
         first.snap,
         second.snap,
@@ -274,12 +313,12 @@ export class OnlineSnapshotBuffer {
 
     // Packet jitter overshoot past newest snapshot: dead-reckon shuttle via exact physics & nudge players smoothly!
     const newest = this.entries[this.entries.length - 1];
-    const overshootSec = Math.max(0, Math.min(0.08, (renderServerMs - newest.serverMs) / 1000));
+    const overshootSec = Math.max(0, Math.min(0.08, (renderSimMs - newest.simMs) / 1000));
     if (overshootSec <= 0.002) return newest.snap;
 
     const src = newest.snap;
     const players: PlayerSimState[] = [];
-    const pLead = Math.min(0.055, overshootSec);
+    const pLead = Math.min(0.055, overshootSec) * 0.85;
     for (let i = 0; i < src.players.length; i++) {
       const p = src.players[i];
       let dst = this.scratchPlayers[i];
@@ -287,7 +326,13 @@ export class OnlineSnapshotBuffer {
         dst = { ...p, pos: { ...p.pos }, vel: { ...p.vel }, swingTarget: { ...p.swingTarget } };
         this.scratchPlayers[i] = dst;
       } else {
+        const dPos = dst.pos;
+        const dVel = dst.vel;
+        const dSw = dst.swingTarget;
         Object.assign(dst, p);
+        dst.pos = dPos;
+        dst.vel = dVel;
+        dst.swingTarget = dSw;
         dst.pos.x = p.pos.x;
         dst.pos.y = p.pos.y;
         dst.pos.z = p.pos.z;
@@ -305,10 +350,22 @@ export class OnlineSnapshotBuffer {
       players.push(dst);
     }
 
+    const sPos = this.scratchShuttle.pos;
+    const sVel = this.scratchShuttle.vel;
+    const sDir = this.scratchShuttle.dir;
     Object.assign(this.scratchShuttle, src.shuttle);
-    this.scratchShuttle.pos = { ...src.shuttle.pos };
-    this.scratchShuttle.vel = { ...src.shuttle.vel };
-    this.scratchShuttle.dir = { ...src.shuttle.dir };
+    this.scratchShuttle.pos = sPos;
+    this.scratchShuttle.vel = sVel;
+    this.scratchShuttle.dir = sDir;
+    sPos.x = src.shuttle.pos.x;
+    sPos.y = src.shuttle.pos.y;
+    sPos.z = src.shuttle.pos.z;
+    sVel.x = src.shuttle.vel.x;
+    sVel.y = src.shuttle.vel.y;
+    sVel.z = src.shuttle.vel.z;
+    sDir.x = src.shuttle.dir.x;
+    sDir.y = src.shuttle.dir.y;
+    sDir.z = src.shuttle.dir.z;
     if (this.scratchShuttle.active && !this.scratchShuttle.waitingForServe) {
       stepShuttlePhysics(this.scratchShuttle, overshootSec);
     }

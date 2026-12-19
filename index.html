@@ -136,8 +136,15 @@
             </button>
           </div>
 
-          <!-- TOP-RIGHT (Mobile / Touch Only): Match Menu Button -->
+          <!-- TOP-RIGHT (Mobile / Touch Only): Quick Camera & Match Menu Controls -->
           <div class="hud-actions hud-actions-mobile">
+            <button id="btn-mobile-cam" class="hud-btn hud-cam-btn" type="button" aria-label="Cycle Camera Angle">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.2 5.4C2.2 4.6 2.8 4 3.6 4H5.3L6.2 2.8H9.8L10.7 4H12.4C13.2 4 13.8 4.6 13.8 5.4V11.6C13.8 12.4 13.2 13 12.4 13H3.6C2.8 13 2.2 12.4 2.2 11.6V5.4Z" stroke="currentColor" stroke-width="1.35" />
+                <circle cx="8" cy="8.5" r="2.2" stroke="currentColor" stroke-width="1.35" />
+              </svg>
+              <span>Cam</span>
+            </button>
             <button id="btn-mobile-menu" class="hud-btn hud-menu-btn" type="button" aria-label="Open Match Menu">
               <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M2.5 4.25H13.5M2.5 8H13.5M2.5 11.75H13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
@@ -1038,9 +1045,17 @@
                 </div>
               </div>
               <div class="lph-specs">
-                <span id="lph-kit">Kit: National Azure</span>
+                <span id="lph-kit">Kit: Pro Royal</span>
+                <span class="lph-sep">&middot;</span>
+                <span id="lph-shoes">Cloud Gum 65</span>
                 <span class="lph-sep">&middot;</span>
                 <span id="lph-racket">AeroStrike 70</span>
+              </div>
+              <div class="lph-focus-row" id="lph-focus-group" role="group" aria-label="3D Preview Camera Focus">
+                <button class="lph-focus-btn active" type="button" data-focus="full">Full Body</button>
+                <button class="lph-focus-btn" type="button" data-focus="head">Face &amp; Hair</button>
+                <button class="lph-focus-btn" type="button" data-focus="kit">Kit</button>
+                <button class="lph-focus-btn" type="button" data-focus="shoes">Shoes</button>
               </div>
             </div>
           </section>
@@ -1362,8 +1377,38 @@
                 </div>
 
                 <div class="block">
-                  <label class="field-label">Kit Preset</label>
-                  <div id="outfit-list" class="chip-grid"></div>
+                  <div class="field-label-row">
+                    <label class="field-label">Face Archetype</label>
+                    <span class="field-sub-tag">SCULPT &amp; FEATURE</span>
+                  </div>
+                  <div id="face-list" class="appear-grid"></div>
+                </div>
+
+                <div class="block">
+                  <div class="field-label-row">
+                    <label class="field-label">Facial Hair</label>
+                    <span class="field-sub-tag">TRIMMED GROOMING</span>
+                  </div>
+                  <div id="facial-hair-list" class="seg-group compact-seg"></div>
+                </div>
+
+                <div class="block">
+                  <div class="field-label-row">
+                    <label class="field-label">Hairstyle</label>
+                    <span class="field-sub-tag">PRO TOUR CUTS</span>
+                  </div>
+                  <div id="hair-list" class="appear-grid"></div>
+                </div>
+
+                <div class="block-row">
+                  <div class="block">
+                    <label class="field-label">Hair Color</label>
+                    <div id="hair-color-swatches" class="swatch-row"></div>
+                  </div>
+                  <div class="block">
+                    <label class="field-label">Eye Color</label>
+                    <div id="eye-color-swatches" class="swatch-row"></div>
+                  </div>
                 </div>
 
                 <div class="block">
@@ -1372,7 +1417,26 @@
                 </div>
 
                 <div class="block">
-                  <label class="field-label">Racket Frame</label>
+                  <div class="field-label-row">
+                    <label class="field-label">Pro Kit Preset</label>
+                    <span class="field-sub-tag">BWF TOUR APPAREL</span>
+                  </div>
+                  <div id="outfit-list" class="kit-grid"></div>
+                </div>
+
+                <div class="block">
+                  <div class="field-label-row">
+                    <label class="field-label">Court Shoes</label>
+                    <span class="field-sub-tag">INDOOR GRIP &amp; CUSHION</span>
+                  </div>
+                  <div id="shoe-list" class="shoe-grid"></div>
+                </div>
+
+                <div class="block">
+                  <div class="field-label-row">
+                    <label class="field-label">Racket Frame</label>
+                    <span class="field-sub-tag">PERFORMANCE SPECS</span>
+                  </div>
                   <div id="racket-list" class="racket-list"></div>
                 </div>
               </section>

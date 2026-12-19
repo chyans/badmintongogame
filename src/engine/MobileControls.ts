@@ -14,7 +14,6 @@ export interface MobileControlCallbacks {
   onJump: () => void;
   onLunge: () => void;
   onDive: () => void;
-  onSplitStep: () => void;
   onLookDelta: (dx: number, dy: number) => void;
   onZoomDelta?: (delta: number) => void;
 }
@@ -74,7 +73,6 @@ export class MobileControls {
         </div>
         <div class="mob-rally-pad" id="mob-rally-pad">
           <div class="mob-row-top">
-            <button class="mob-btn small" data-action="split">SPLIT</button>
             <button class="mob-btn small" data-action="lunge">LUNGE</button>
             <button class="mob-btn small accent" data-action="dive">DIVE</button>
             <button class="mob-btn small accent" data-action="jump">JUMP</button>
@@ -227,9 +225,22 @@ export class MobileControls {
 
   private bindButtons(): void {
     this.root.querySelectorAll<HTMLButtonElement>('.mob-btn').forEach((btn) => {
+      let activePointerId: number | null = null;
+      let dragLastX = 0;
+      let dragLastY = 0;
+
       btn.addEventListener('pointerdown', (e) => {
+        if (activePointerId !== null) return;
         e.preventDefault();
         e.stopPropagation();
+        activePointerId = e.pointerId;
+        dragLastX = e.clientX;
+        dragLastY = e.clientY;
+        try {
+          btn.setPointerCapture?.(e.pointerId);
+        } catch {
+          // ignore synthetic test events without active pointer capture
+        }
         btn.classList.add('pressed');
 
         const shot = btn.dataset.shot as ShotType | undefined;
@@ -241,7 +252,6 @@ export class MobileControls {
         if (action === 'jump') this.callbacks.onJump();
         else if (action === 'lunge') this.callbacks.onLunge();
         else if (action === 'dive') this.callbacks.onDive();
-        else if (action === 'split') this.callbacks.onSplitStep();
         else if (serveShot) {
           if (this.callbacks.onShotStart) {
             this.callbacks.onShotStart(serveShot);
@@ -257,20 +267,42 @@ export class MobileControls {
         }
       });
 
-      btn.addEventListener('pointerup', () => {
+      btn.addEventListener('pointermove', (e) => {
+        if (activePointerId !== e.pointerId) return;
+        const shot = btn.dataset.shot as ShotType | undefined;
+        const serveShot = btn.dataset.serve as ShotType | undefined;
+        if (!shot && !serveShot) return;
+        const dx = e.clientX - dragLastX;
+        const dy = e.clientY - dragLastY;
+        dragLastX = e.clientX;
+        dragLastY = e.clientY;
+        if (Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25) {
+          this.callbacks.onLookDelta(dx * 0.85, dy * 0.85);
+        }
+      });
+
+      const releaseBtn = (e: PointerEvent, cancelled: boolean) => {
+        if (activePointerId !== e.pointerId) return;
+        activePointerId = null;
+        try {
+          if (btn.hasPointerCapture?.(e.pointerId)) {
+            btn.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore
+        }
         btn.classList.remove('pressed');
         const shot = btn.dataset.shot as ShotType | undefined;
-        if (shot && this.callbacks.onShotRelease) {
+        if (!shot) return;
+        if (cancelled) {
+          this.callbacks.onShotCancel?.();
+        } else if (this.callbacks.onShotRelease) {
           this.callbacks.onShotRelease(shot);
         }
-      });
-      btn.addEventListener('pointercancel', () => {
-        btn.classList.remove('pressed');
-        const shot = btn.dataset.shot as ShotType | undefined;
-        if (shot) {
-          this.callbacks.onShotCancel?.();
-        }
-      });
+      };
+
+      btn.addEventListener('pointerup', (e) => releaseBtn(e, false));
+      btn.addEventListener('pointercancel', (e) => releaseBtn(e, true));
     });
   }
 

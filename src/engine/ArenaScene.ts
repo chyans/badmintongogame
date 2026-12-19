@@ -8,8 +8,20 @@ import {
   buildArticulatedOfficial,
   OfficialsController,
   SpectatorCrowdSystem,
+  type ArticulatedHuman,
+  type OfficialVisualSpec,
   type SeatSlot,
 } from './StadiumPersonnel.ts';
+import {
+  buildInstancedMeetingChairs,
+  buildMergedCourtsidePropsMesh,
+  buildMergedSponsorHoardingHardware,
+  loadStadiumAssets,
+  upgradeOfficialRigWithGLB,
+  type ChairPlacement,
+  type ChangeoverPlacement,
+  type HoardingPlacement,
+} from './StadiumModels.ts';
 import { getTournament, type SponsorBrand, type TournamentConfig } from './Tournaments.ts';
 
 function createNetMeshTexture(): THREE.CanvasTexture {
@@ -633,6 +645,16 @@ export class ArenaScene {
   private ledRotateTimer = 0;
   private ledRotateIndex = 0;
 
+  // Lightweight GLB outside-court upgrade tracking (async swap with zero frame stutter)
+  private chairPlacements: ChairPlacement[] = [];
+  private chairFallbacks: THREE.Object3D[] = [];
+  private hoardingPlacements: HoardingPlacement[] = [];
+  private hoardingHardwareFallbacks: THREE.Object3D[] = [];
+  private propFallbacks: THREE.Object3D[] = [];
+  private changeoverPlacements: ChangeoverPlacement[] = [];
+  private techLaptopPos = { x: 4.84, y: 0.72, z: -2.85 };
+  private officialUpgradeTargets: Array<{ rig: ArticulatedHuman; spec: OfficialVisualSpec }> = [];
+
   constructor() {
     this.scene.background = new THREE.Color(this.tournament.arenaBg);
     this.scene.fog = new THREE.FogExp2(this.tournament.arenaBg, 0.0175);
@@ -645,6 +667,7 @@ export class ArenaScene {
     this.buildStadiumSeating();
     this.buildMarkers();
     this.batchStaticArenaGeometry();
+    void this.hydrateOutsideCourtModels();
   }
 
   private batchStaticArenaGeometry(): void {
@@ -747,19 +770,19 @@ export class ArenaScene {
     const hemi = new THREE.HemisphereLight('#edf2f7', '#263846', 1.48);
     this.scene.add(hemi);
 
-    // Primary high-overhead stadium key light: soft diffused shadow right beneath player (no harsh dark diagonal shadow)
+    // Primary high-overhead stadium key light: tightly focused over the active court for crisp soft shadows at low GPU cost
     const keyLight = new THREE.DirectionalLight('#fffef9', 1.04);
     keyLight.position.set(1.8, 18.5, 2.0);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
-    keyLight.shadow.radius = 5.5;
+    keyLight.shadow.mapSize.width = 1024;
+    keyLight.shadow.mapSize.height = 1024;
+    keyLight.shadow.radius = 4.2;
     keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 38;
-    keyLight.shadow.camera.left = -11.5;
-    keyLight.shadow.camera.right = 11.5;
-    keyLight.shadow.camera.top = 13.5;
-    keyLight.shadow.camera.bottom = -13.5;
+    keyLight.shadow.camera.far = 28;
+    keyLight.shadow.camera.left = -6.5;
+    keyLight.shadow.camera.right = 6.5;
+    keyLight.shadow.camera.top = 8.5;
+    keyLight.shadow.camera.bottom = -8.5;
     keyLight.shadow.bias = -0.00024;
     keyLight.shadow.normalBias = 0.02;
     this.keyLight = keyLight;
@@ -830,12 +853,15 @@ export class ArenaScene {
     this.scene.add(this.lightBeams);
   }
 
+  private crowdAnimEnabled = true;
+
   public setGraphicsQuality(quality: GraphicsQuality): void {
     this.lightBeams.visible = quality !== 'low';
     this.keyLight.castShadow = quality !== 'low';
+    this.crowdAnimEnabled = quality !== 'low';
 
     const shadowRes =
-      quality === 'ultra' ? 2048 : quality === 'high' ? 1536 : 1024;
+      quality === 'ultra' ? 1536 : quality === 'high' ? 1024 : 768;
     if (
       quality !== 'low' &&
       this.keyLight.shadow.mapSize.width !== shadowRes
@@ -1443,9 +1469,9 @@ export class ArenaScene {
   }
 
   private buildCourtEquipment(): void {
-    // Coordinated Slanted Trapezoidal Tournament A-Frame Advertising Boards
-    const panelGeo = new THREE.PlaneGeometry(3.32, 0.68);
-    const boardBackingGeo = new THREE.BoxGeometry(3.40, 0.70, 0.045);
+    // Coordinated Slanted Trapezoidal Tournament A-Frame Advertising Boards (framed cleanly inside sculpted hoarding bezel)
+    const panelGeo = new THREE.PlaneGeometry(3.26, 0.46);
+    const boardBackingGeo = new THREE.BoxGeometry(3.40, 0.62, 0.045);
     const wedgeBaseGeo = new THREE.BoxGeometry(3.40, 0.06, 0.34);
     const rearStrutGeo = new THREE.BoxGeometry(0.05, 0.56, 0.05);
     const boardHousingMat = new THREE.MeshStandardMaterial({
@@ -1473,45 +1499,51 @@ export class ArenaScene {
       grp.position.set(x, 0, z);
       grp.rotation.y = rotY;
 
-      const baseFoot = new THREE.Mesh(wedgeBaseGeo, boardHousingMat);
-      baseFoot.position.set(0, 0.03, -0.06);
-      baseFoot.castShadow = true;
-      baseFoot.receiveShadow = true;
-      grp.add(baseFoot);
+      const hwGroup = new THREE.Group();
+      hwGroup.userData.noMerge = true;
+      grp.add(hwGroup);
+      this.hoardingHardwareFallbacks.push(hwGroup);
+      this.hoardingPlacements.push({ x, z, rotY, width: 3.40, height: 0.78 });
 
-      // Slanted A-board frame tilted ~16deg backward for clean upward broadcast reading
-      const slantPivot = new THREE.Group();
-      slantPivot.position.set(0, 0.04, 0.08);
-      slantPivot.rotation.x = -0.27;
+      const baseFoot = new THREE.Mesh(wedgeBaseGeo, boardHousingMat);
+      baseFoot.position.set(0, 0.03, -0.04);
+      baseFoot.receiveShadow = true;
+      hwGroup.add(baseFoot);
 
       const backing = new THREE.Mesh(boardBackingGeo, boardTrimMat);
-      backing.position.y = 0.35;
-      backing.castShadow = true;
+      backing.position.set(0, 0.49, 0.085);
+      backing.rotation.x = -0.216;
       backing.receiveShadow = true;
-      slantPivot.add(backing);
+      backing.userData.noMerge = true;
+      hwGroup.add(backing);
+
+      // Slanted A-board banner positioned 5mm proud of hoarding.glb's +0.109 front plane (zero Z-fighting!)
+      const slantPivot = new THREE.Group();
+      slantPivot.position.set(0, 0.493, 0.114);
+      slantPivot.rotation.x = -0.216;
 
       const mat = this.sponsorMats[baseOffset % this.sponsorMats.length];
       const face = new THREE.Mesh(panelGeo, mat);
-      face.position.set(0, 0.35, 0.026);
+      face.position.set(0, 0, 0.002);
       face.receiveShadow = true;
       face.userData.noMerge = true;
       slantPivot.add(face);
 
-      // Clean rear printed finish so side/reverse cameras never see raw untextured grey boxes
+      // Clean rear printed finish strictly outside the sculpted hoarding rear bevel
       const backFace = new THREE.Mesh(panelGeo, mat);
-      backFace.position.set(0, 0.35, -0.026);
+      backFace.position.set(0, 0, -0.232);
       backFace.rotation.y = Math.PI;
       backFace.userData.noMerge = true;
       slantPivot.add(backFace);
 
       grp.add(slantPivot);
 
-      // Dual diagonal A-frame rear support struts
+      // Dual diagonal A-frame rear support struts (fallback before GLB swap)
       for (const sx of [-1.25, 1.25]) {
         const strut = new THREE.Mesh(rearStrutGeo, boardHousingMat);
         strut.position.set(sx, 0.30, -0.14);
         strut.rotation.x = 0.36;
-        grp.add(strut);
+        hwGroup.add(strut);
       }
 
       this.scene.add(grp);
@@ -1646,12 +1678,44 @@ export class ArenaScene {
     const seat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.08, 0.54), seatMat);
     seat.position.set(0, 1.85, 0);
     chairGroup.add(seat);
-    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.48, 0.54), seatMat);
-    backrest.position.set(-0.25, 2.09, 0);
+    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.52, 0.54), seatMat);
+    backrest.position.set(-0.25, 2.11, 0);
     chairGroup.add(backrest);
-    const desk = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.44), frameMat);
-    desk.position.set(0.32, 2.15, 0);
+    const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.32), seatMat);
+    headrest.position.set(-0.24, 2.41, 0);
+    chairGroup.add(headrest);
+    // Padded stadium armrests & cantilevered scoring console + official match tablet + gooseneck mic
+    for (const az of [-0.28, 0.28]) {
+      const armPost = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.24, 0.035), frameMat);
+      armPost.position.set(0.06, 1.98, az);
+      chairGroup.add(armPost);
+      const armPad = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.04, 0.065), seatMat);
+      armPad.position.set(-0.02, 2.10, az);
+      chairGroup.add(armPad);
+    }
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.036, 0.50), frameMat);
+    desk.position.set(0.34, 2.14, 0);
     chairGroup.add(desk);
+    const tablet = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.016, 0.28), seatMat);
+    tablet.position.set(0.34, 2.17, 0.02);
+    tablet.rotation.z = -0.18;
+    chairGroup.add(tablet);
+    const tabletGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.24, 0.16),
+      new THREE.MeshBasicMaterial({ color: '#3b82f6' })
+    );
+    tabletGlow.rotation.x = -Math.PI / 2;
+    tabletGlow.rotation.z = -Math.PI / 2;
+    tabletGlow.rotation.y = 0.18;
+    tabletGlow.position.set(0.342, 2.182, 0.02);
+    chairGroup.add(tabletGlow);
+    const micStem = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.008, 0.26, 6), frameMat);
+    micStem.position.set(0.32, 2.27, -0.18);
+    micStem.rotation.z = 0.36;
+    chairGroup.add(micStem);
+    const micTip = new THREE.Mesh(new THREE.SphereGeometry(0.016, 6, 6), frameMat);
+    micTip.position.set(0.27, 2.39, -0.16);
+    chairGroup.add(micTip);
 
     // Tapered deep navy umpire chair pedestal shroud + white 4-rung side ladder + branded side apron
     const pedestalBase = new THREE.Mesh(
@@ -1694,28 +1758,28 @@ export class ArenaScene {
     apronFront.position.set(0, 1.38, -0.28);
     chairGroup.add(apronFront);
 
-    // Seated 3D Articulated Umpire in crisp tournament blue polo + footrest crossbar + score tablet
-    const footrest = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.035, 0.44), frameMat);
-    footrest.position.set(0.28, 1.43, 0);
+    // Seated 3D Articulated Umpire in crisp tournament navy blazer & slacks + footrest crossbar
+    const footrest = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.035, 0.48), frameMat);
+    footrest.position.set(0.32, 1.43, 0);
     chairGroup.add(footrest);
 
-    const umpireRig = buildArticulatedOfficial({
-      topColor: '#1f57a8',
-      collarColor: '#ffffff',
+    const umpireSpec: OfficialVisualSpec = {
+      topColor: '#1d3b72',
+      collarColor: '#f1f5f9',
       pantsColor: '#161b24',
       skinColor: '#e0a984',
       hairColor: '#241b17',
       pose: 'seated_umpire',
       withClipboard: true,
-    });
-    umpireRig.root.position.set(0, 1.88, 0);
+      withHeadset: true,
+    };
+    const umpireRig = buildArticulatedOfficial(umpireSpec);
+    umpireRig.root.position.set(0, 1.89, 0);
     chairGroup.add(umpireRig.root);
     this.officials.setUmpire(umpireRig);
+    this.officialUpgradeTargets.push({ rig: umpireRig, spec: umpireSpec });
 
     chairGroup.position.set(-4.35, 0, 0);
-    chairGroup.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-    });
     this.scene.add(chairGroup);
 
     // Helper for folding tournament official/coach chairs + articulated seated officials & judges
@@ -1733,21 +1797,27 @@ export class ArenaScene {
       }
     ) => {
       const c = new THREE.Group();
+      const chairFallbackGrp = new THREE.Group();
+      chairFallbackGrp.userData.noMerge = true;
       const s = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.055, 0.44), seatMat);
       s.position.y = 0.46;
-      c.add(s);
+      chairFallbackGrp.add(s);
       const bk = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.40, 0.44), seatMat);
       bk.position.set(0.19, 0.67, 0);
-      c.add(bk);
+      chairFallbackGrp.add(bk);
       for (const lx of [-0.18, 0.18]) {
         for (const lz of [-0.18, 0.18]) {
           const l = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.46, 8), frameMat);
           l.position.set(lx, 0.23, lz);
-          c.add(l);
+          chairFallbackGrp.add(l);
         }
       }
+      c.add(chairFallbackGrp);
+      this.chairFallbacks.push(chairFallbackGrp);
+      this.chairPlacements.push({ x, y: 0, z, rotY, scale: 1.08 });
+
       if (officialSpec) {
-        const rig = buildArticulatedOfficial({
+        const rigSpec: OfficialVisualSpec = {
           topColor: officialSpec.shirt,
           collarColor: officialSpec.collar ?? '#f8fafc',
           pantsColor: '#161b24',
@@ -1756,10 +1826,12 @@ export class ArenaScene {
           capColor: officialSpec.capCol,
           pose: 'seated_chair',
           withClipboard: officialSpec.role === 'service',
-        });
+        };
+        const rig = buildArticulatedOfficial(rigSpec);
         rig.root.position.set(0, 0.48, 0);
         rig.root.rotation.y = Math.PI; // faces -X in chair coords!
         c.add(rig.root);
+        this.officialUpgradeTargets.push({ rig, spec: rigSpec });
 
         // Actual world forward yaw of official (rotation Math.PI + rotY points -X locally -> rotY + Math.PI)
         const worldYaw = rotY + Math.PI;
@@ -1781,9 +1853,6 @@ export class ArenaScene {
       }
       c.position.set(x, 0, z);
       c.rotation.y = rotY;
-      c.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-      });
       this.scene.add(c);
     };
 
@@ -1796,7 +1865,6 @@ export class ArenaScene {
     });
     const svcDesk = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.72, 0.74), this.hardwareAccentMat);
     svcDesk.position.set(4.12, 0.36, 0);
-    svcDesk.castShadow = true;
     this.scene.add(svcDesk);
 
     makeJudgeChair(4.75, 6.7, 0, {
@@ -1863,21 +1931,24 @@ export class ArenaScene {
     // Tournament Technical Official Workstation Desk (between service judge and sideline corridor)
     const techDesk = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.72, 1.05), frameMat);
     techDesk.position.set(4.92, 0.36, -2.85);
-    techDesk.castShadow = true;
     this.scene.add(techDesk);
     const techApron = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.68, 1.02), this.hardwareAccentMat);
     techApron.position.set(4.66, 0.34, -2.85);
     this.scene.add(techApron);
+    const laptopFallback = new THREE.Group();
+    laptopFallback.userData.noMerge = true;
     const laptopBase = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.02, 0.32), frameMat);
     laptopBase.position.set(4.84, 0.73, -2.85);
-    this.scene.add(laptopBase);
+    laptopFallback.add(laptopBase);
     const laptopScreen = new THREE.Mesh(
       new THREE.BoxGeometry(0.02, 0.21, 0.32),
       new THREE.MeshBasicMaterial({ color: '#475569' })
     );
     laptopScreen.position.set(4.73, 0.83, -2.85);
     laptopScreen.rotation.z = 0.16;
-    this.scene.add(laptopScreen);
+    laptopFallback.add(laptopScreen);
+    this.scene.add(laptopFallback);
+    this.propFallbacks.push(laptopFallback);
     makeJudgeChair(5.32, -2.85, 0, {
       skin: '#cfa17c',
       shirt: '#26303d',
@@ -1892,7 +1963,7 @@ export class ArenaScene {
       [-5.02, -8.35, Math.PI * 0.22, '#b9825a'],
     ];
     for (const [px, pz, pYaw, pSkin] of pressPositions) {
-      const photoRig = buildArticulatedOfficial({
+      const photoSpec: OfficialVisualSpec = {
         topColor: '#1e2430',
         collarColor: '#e2e8f0',
         pantsColor: '#181c22',
@@ -1900,14 +1971,13 @@ export class ArenaScene {
         hairColor: '#251e1b',
         pose: 'kneeling_photo',
         withCamera: true,
-      });
+      };
+      const photoRig = buildArticulatedOfficial(photoSpec);
       photoRig.root.position.set(px, 0, pz);
       photoRig.root.rotation.y = pYaw;
-      photoRig.root.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-      });
       this.scene.add(photoRig.root);
       this.officials.addCrewAgent(photoRig, new THREE.Vector3(px, 0, pz), pYaw, 'photographer');
+      this.officialUpgradeTargets.push({ rig: photoRig, spec: photoSpec });
     }
 
     // Shuttlecock dispenser tree stand + spare shuttle tubes next to service judge
@@ -1954,7 +2024,7 @@ export class ArenaScene {
       this.scene.add(sbStand);
     }
 
-    // Broadcast TV Cameras on tripods at baseline corners with subtle red ON-AIR tally LED
+    // Broadcast TV Cameras on tripods at baseline corners with subtle red ON-AIR tally LED & matte box hood
     const camBodyMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.45, metalness: 0.5 });
     const lensMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.85 });
     const tallyMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.22, 0.22), toneMapped: false });
@@ -1967,15 +2037,30 @@ export class ArenaScene {
         leg.rotation.x = -Math.sin(a) * 0.3;
         tvCam.add(leg);
       }
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.44), camBodyMat);
-      body.position.set(0, 1.44, 0);
+      const spreader = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.025, 6), frameMat);
+      spreader.position.set(0, 0.36, 0);
+      tvCam.add(spreader);
+      const fluidHead = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.10, 10), camBodyMat);
+      fluidHead.position.set(0, 1.31, 0);
+      tvCam.add(fluidHead);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.46), camBodyMat);
+      body.position.set(0, 1.45, 0);
       tvCam.add(body);
+      const topHandle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.045, 0.28), frameMat);
+      topHandle.position.set(0, 1.59, 0.02);
+      tvCam.add(topHandle);
+      const viewfinder = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.085, 0.16), camBodyMat);
+      viewfinder.position.set(0, 1.58, -0.20);
+      tvCam.add(viewfinder);
       const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.065, 0.26, 12), lensMat);
       lens.rotation.x = Math.PI / 2;
-      lens.position.set(0, 1.44, 0.32);
+      lens.position.set(0, 1.45, 0.34);
       tvCam.add(lens);
-      const tally = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), tallyMat);
-      tally.position.set(0, 1.59, 0.12);
+      const matteBox = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.16, 0.08), camBodyMat);
+      matteBox.position.set(0, 1.45, 0.48);
+      tvCam.add(matteBox);
+      const tally = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), tallyMat);
+      tally.position.set(0, 1.61, 0.18);
       tvCam.add(tally);
       tvCam.position.set(cx, 0, cz);
       tvCam.rotation.y = ry;
@@ -1985,7 +2070,7 @@ export class ArenaScene {
       const opX = cx + Math.sign(cx) * 0.25;
       const opZ = cz + 0.42;
       const opYaw = ry - Math.PI / 2;
-      const opRig = buildArticulatedOfficial({
+      const opSpec: OfficialVisualSpec = {
         topColor: '#1a1e26',
         collarColor: '#374151',
         pantsColor: '#14171d',
@@ -1993,14 +2078,13 @@ export class ArenaScene {
         hairColor: '#1b1715',
         pose: 'standing_cam',
         withHeadset: true,
-      });
+      };
+      const opRig = buildArticulatedOfficial(opSpec);
       opRig.root.position.set(opX, 0, opZ);
       opRig.root.rotation.y = opYaw;
-      opRig.root.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-      });
       this.scene.add(opRig.root);
       this.officials.addCrewAgent(opRig, new THREE.Vector3(opX, 0, opZ), opYaw, 'cam_op');
+      this.officialUpgradeTargets.push({ rig: opRig, spec: opSpec });
     }
 
     // Player changeover equipment & towel caddies in restrained dark navy/charcoal finish
@@ -2013,7 +2097,6 @@ export class ArenaScene {
     for (const [bx, bz] of [[-4.35, -3.0], [-4.35, 3.0]]) {
       const box = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.42, 0.78), gearBoxMat);
       box.position.set(bx, 0.21, bz);
-      box.castShadow = true;
       box.receiveShadow = true;
       this.scene.add(box);
 
@@ -2025,23 +2108,89 @@ export class ArenaScene {
       const towel = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.055, 0.34), towelMat);
       towel.position.set(bx - 0.04, 0.47, bz - 0.12);
       towel.rotation.y = 0.18;
-      towel.castShadow = true;
       this.scene.add(towel);
 
-      // Sport hydration bottle next to towel
+      // Fallback cylinder bottle & cooler swapped cleanly once lightweight GLB props finish loading
+      const propFallback = new THREE.Group();
+      propFallback.userData.noMerge = true;
       const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.21, 10), bottleMat);
       bottle.position.set(bx + 0.12, 0.55, bz + 0.18);
-      bottle.castShadow = true;
-      this.scene.add(bottle);
+      propFallback.add(bottle);
 
       const cooler = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.14, 0.42, 12), coolerMat);
       cooler.position.set(bx, 0.21, bz + Math.sign(bz) * 0.65);
-      cooler.castShadow = true;
-      this.scene.add(cooler);
+      propFallback.add(cooler);
 
       const coolerLid = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.155, 0.04, 12), coolerLidMat);
       coolerLid.position.set(bx, 0.43, bz + Math.sign(bz) * 0.65);
-      this.scene.add(coolerLid);
+      propFallback.add(coolerLid);
+      this.scene.add(propFallback);
+      this.propFallbacks.push(propFallback);
+      this.changeoverPlacements.push({ x: bx, z: bz, signZ: Math.sign(bz) });
+    }
+  }
+
+  /**
+   * Loads verified lightweight CC0 outside-court GLBs asynchronously without blocking startup or
+   * introducing input stutter, swapping in realistic BWF officials, sculpted chairs, sponsor hoarding
+   * frames, and changeover gear using merged/instanced draw calls while preserving exact colors.
+   */
+  private async hydrateOutsideCourtModels(): Promise<void> {
+    try {
+      const assets = await loadStadiumAssets();
+
+      // 1. Replace placeholder folding chairs with 2-draw-call InstancedMesh sculpted seating
+      const chairs = buildInstancedMeetingChairs(assets, this.chairPlacements);
+      if (chairs) {
+        for (const fb of this.chairFallbacks) {
+          fb.parent?.remove(fb);
+          fb.traverse((d) => {
+            const m = d as THREE.Mesh;
+            if (m.isMesh) m.geometry.dispose();
+          });
+        }
+        this.chairFallbacks.length = 0;
+        this.scene.add(chairs.frameInst, chairs.padInst);
+      }
+
+      // 2. Replace A-board box stands/backings with sculpted beveled hoarding frames (2 draw calls)
+      const hoardingMeshes = buildMergedSponsorHoardingHardware(assets, this.hoardingPlacements);
+      if (hoardingMeshes.length > 0) {
+        for (const hw of this.hoardingHardwareFallbacks) {
+          hw.parent?.remove(hw);
+          hw.traverse((d) => {
+            const m = d as THREE.Mesh;
+            if (m.isMesh) m.geometry.dispose();
+          });
+        }
+        this.hoardingHardwareFallbacks.length = 0;
+        for (const m of hoardingMeshes) this.scene.add(m);
+      }
+
+      // 3. Replace workstation laptop & plain changeover cooler/bottle cylinders in 1 merged draw call
+      const propsMesh = buildMergedCourtsidePropsMesh(
+        assets,
+        this.changeoverPlacements,
+        this.techLaptopPos
+      );
+      if (propsMesh) {
+        for (const fb of this.propFallbacks) {
+          fb.parent?.remove(fb);
+          fb.traverse((d) => {
+            const m = d as THREE.Mesh;
+            if (m.isMesh) m.geometry.dispose();
+          });
+        }
+        this.propFallbacks.length = 0;
+        this.scene.add(propsMesh);
+      }
+
+      // 4. Upgrade High Umpire, Service Judge, Line Judges, Tech Official, Coaches & Crew to Quaternius GLBs
+      for (const entry of this.officialUpgradeTargets) {
+        upgradeOfficialRigWithGLB(entry.rig, assets, entry.spec);
+      }
+    } catch {
+      // Keep procedural geometric fallback cleanly if offline/blocked
     }
   }
 
@@ -2559,6 +2708,8 @@ export class ArenaScene {
 
     // Procedural officials (Umpire, Line Judges, Service Judge, Crew) & LOD Instanced Crowd
     this.officials.update(dt, shuttlePos);
-    this.crowdSystem?.update(dt, shuttlePos);
+    if (this.crowdAnimEnabled) {
+      this.crowdSystem?.update(dt, shuttlePos);
+    }
   }
 }

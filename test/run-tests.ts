@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AuthStore } from '../server/authStore.ts';
 import { sanitizeLoadout } from '../server/index.ts';
+import { COURT } from '../shared/constants.ts';
 import { COUNTRIES, renderCountryFlagSvg } from '../shared/countries.ts';
 import { buildScoreboardViewModel } from '../shared/scoreboard.ts';
 import { isIncomingOpponentShuttle } from '../src/engine/ShuttleRenderer.ts';
@@ -11,6 +12,7 @@ import { BadmintonMatchEngine } from '../shared/matchEngine.ts';
 import { computeAIInput } from '../shared/ai.ts';
 import { netHeightAtX, predictShuttleTrajectory, ShuttlePredictionCache, stepShuttlePhysics } from '../shared/physics.ts';
 import { OnlineSnapshotBuffer } from '../src/engine/SnapshotInterpolator.ts';
+import { ReplaySystem } from '../src/engine/ReplaySystem.ts';
 import {
   awardRallyPoint,
   createInitialScoreState,
@@ -958,11 +960,13 @@ const dummyLoadout: CharacterLoadout = {
   assert.ok(eng.players[0].lungeTimer > 0, 'Sticky input latch must preserve lunge across trailing movement packet');
   assert.equal(eng.shuttle.lastHitBy, 'h1', 'Sticky input latch must preserve shotRequest across trailing packet');
 
-  // Server sanitizeLoadout strips modelUrl & normalizes invalid fields
+  // Server sanitizeLoadout strips modelUrl & normalizes invalid fields (while keeping valid kit & shoe IDs)
   const clean = sanitizeLoadout({
     displayName: '   Pro   Player  ',
     countryCode: 'IDN',
     hairStyle: 'swept',
+    outfitId: 'alpine-white',
+    shoeId: 'aero-emerald',
     racketId: 'voltric-pro',
     jerseyColor: '#123456',
     modelUrl: 'javascript:alert(1)',
@@ -970,8 +974,17 @@ const dummyLoadout: CharacterLoadout = {
   assert.equal(clean.displayName, 'Pro Player');
   assert.equal(clean.countryCode, 'IDN');
   assert.equal(clean.hairStyle, 'swept');
+  assert.equal(clean.outfitId, 'alpine-white');
+  assert.equal(clean.shoeId, 'aero-emerald');
   assert.equal(clean.racketId, 'voltric-pro');
   assert.equal((clean as CharacterLoadout).modelUrl, undefined, 'Custom modelUrl must be stripped server-side');
+
+  const dirtyIds = sanitizeLoadout({
+    outfitId: 'invalid-kit',
+    shoeId: 'invalid-shoe',
+  });
+  assert.equal(dirtyIds.outfitId, undefined, 'Invalid outfitId must be stripped server-side');
+  assert.equal(dirtyIds.shoeId, undefined, 'Invalid shoeId must be stripped server-side');
 }
 
 // 24. Opponent AI never hits a double or double-swings on the same ball (including 2v2 doubles & net play)
@@ -1086,6 +1099,207 @@ const dummyLoadout: CharacterLoadout = {
     'Interpolated shuttle position must advance smoothly between 30Hz snapshots');
   assert.ok(mid.players[0].pos.x > snap1.players[0].pos.x && mid.players[0].pos.x < snap2.players[0].pos.x,
     'Interpolated player position must advance smoothly between 30Hz snapshots');
+}
+
+// 28. OnlineSnapshotBuffer stays strictly monotonic under simulated cloud CPU + network jitter
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'p1', name: 'P1', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'p2', name: 'P2', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  eng.phase = 'rally';
+  eng.shuttle.active = true;
+  eng.shuttle.waitingForServe = false;
+  eng.shuttle.pos = { x: 0, y: 2.0, z: -2.0 };
+  eng.shuttle.vel = { x: 0.4, y: 0.8, z: 16.0 };
+
+  const buf = new OnlineSnapshotBuffer();
+  const baseRecv = 5000;
+  let prevSampleTime = -1;
+  // Deterministic jitter pattern simulating Render 0.5 CPU stalls & Wi-Fi packet bursts (0..38ms)
+  const jitters = [5, 28, 34, 2, 12, 38, 4, 15, 29, 3, 21, 35];
+  for (let tick = 0; tick < 36; tick++) {
+    eng.step(1 / 60);
+    const s = eng.getSnapshot();
+    const jitter = jitters[tick % jitters.length];
+    s.serverTimeMs = baseRecv + tick * 16.67 + jitter;
+    buf.push(s, baseRecv + tick * 16.67 + 90 + jitter);
+    if (tick >= 2) {
+      const sampled = buf.sample(baseRecv + tick * 16.67 + 90)!;
+      assert.ok(
+        sampled.time >= prevSampleTime,
+        `Playhead moved backward under jitter: prev=${prevSampleTime}, cur=${sampled.time}`
+      );
+      prevSampleTime = sampled.time;
+    }
+  }
+}
+
+// 29. Synchronized Pre-Contact Windup + 60Hz Replay Pre-Contact Alignment
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const replay = new ReplaySystem();
+
+  // Step past pre_serve delay before serving cleanly while recording every 60Hz frame
+  for (let i = 0; i < 25; i++) {
+    eng.step(1 / 60);
+    replay.record(eng.getSnapshot());
+  }
+  eng.setPlayerInput('h1', {
+    moveX: 0, moveZ: 0, aimX: 0, aimZ: 4.5, sprint: false, splitStep: false, lunge: false,
+    dive: false, jump: false, shotRequest: 'serve_low', shotCharge: 0.4, seq: 1,
+  });
+
+  // Pre-arrival backswing test: shuttle at 1.9m ahead of player (outside 1.26m reach, inside +1.05m windup)
+  const preEng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  preEng.phase = 'rally';
+  preEng.players[0].pos = { x: 0, y: 0, z: -3.2 };
+  preEng.shuttle.active = true;
+  preEng.shuttle.inPlay = true;
+  preEng.shuttle.waitingForServe = false;
+  preEng.shuttle.lastHitSide = 'B';
+  preEng.shuttle.lastHitBy = 'b1';
+  preEng.shuttle.pos = { x: 0.1, y: 1.5, z: -1.4 }; // 1.8m ahead -> pre-wind zone
+  preEng.shuttle.vel = { x: 0, y: -0.4, z: -14.0 };
+  preEng.setPlayerInput('h1', {
+    moveX: 0, moveZ: 0, aimX: 0, aimZ: 4.5, sprint: false, splitStep: false, lunge: false,
+    dive: false, jump: false, shotRequest: 'clear', shotCharge: 0.55, seq: 2,
+  });
+  preEng.step(1 / 60);
+  assert.ok(preEng.players[0].swingTimer > 0, 'Pre-arrival windup must begin before shuttle arrives at reach');
+  assert.equal(preEng.shuttle.lastHitBy, 'b1', 'Shuttle must NOT launch before arriving inside reach');
+
+  // Step 4 more frames (~66ms) until shuttle crosses into strike reach cleanly
+  for (let i = 0; i < 6; i++) preEng.step(1 / 60);
+  assert.equal(preEng.shuttle.lastHitBy, 'h1', 'Buffered shot must connect cleanly after pre-windup when shuttle arrives');
+
+  // Record 60Hz rally + verify ReplaySystem pre-contact windup alignment & smooth 0.25x interpolation
+  let hitCaptured = false;
+  for (let i = 0; i < 320; i++) {
+    eng.step(1 / 60);
+    const snap = eng.getSnapshot();
+    replay.record(snap);
+    if (snap.lastEvent?.type === 'hit') hitCaptured = true;
+    if (replay.hasClip()) break;
+  }
+  if (!replay.hasClip()) {
+    // Drive shuttle cleanly out of play to conclude rally for clip lock
+    eng.shuttle.pos = { x: 0, y: 0.02, z: 3.5 };
+    eng.shuttle.vel = { x: 0, y: -5, z: 0 };
+    for (let i = 0; i < 10 && !replay.hasClip(); i++) {
+      eng.step(1 / 60);
+      replay.record(eng.getSnapshot());
+    }
+  }
+  assert.ok(hitCaptured && replay.hasClip(), 'ReplaySystem should capture hit and lock clip');
+  assert.equal(replay.start(), true);
+  replay.speed = 0.25;
+  const s1 = replay.step(1 / 60);
+  const s2 = replay.step(1 / 60);
+  assert.ok(s1 && s2 && s2.time >= s1.time, 'Interpolated 0.25x slow-mo replay step should advance monotonically');
+}
+
+// 30. Pro BWF Jump Smash: peak airborne contact rewards sharper & faster kill; late/low mistiming hits net or goes OUT
+{
+  const testEng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const traceSmashFlight = (
+    pState: { grounded: boolean; posY: number; velY: number; z: number },
+    contact: { x: number; y: number; z: number },
+    pitch = -0.34
+  ) => {
+    const h = testEng.players[0];
+    h.pos = { x: 0, y: pState.posY, z: pState.z };
+    h.grounded = pState.grounded;
+    h.vel.y = pState.velY;
+    const plan = computeShotPlan(h, contact, 'smash', 0, 4.2, 0.72, false, '1v1', undefined, pitch);
+    const sim: ShuttleSimState = {
+      pos: { ...contact },
+      vel: { ...plan.velocity },
+      dir: { x: 0, y: -0.2, z: 1 },
+      active: true,
+      inPlay: true,
+      waitingForServe: false,
+      isServeShot: false,
+      timeSinceHit: 0,
+      tumbleSpin: 0,
+      lastHitBy: 'h1',
+      lastHitSide: 'A',
+      lastShotType: 'smash',
+      lastHitSpeedKmh: plan.speedKmh,
+      clippedNet: false,
+      netFaulted: false,
+    };
+    let hitNet = false;
+    for (let i = 0; i < 180 && sim.active; i++) {
+      const out = stepShuttlePhysics(sim, 1 / 60);
+      if (out.hitNetSolid) hitNet = true;
+    }
+    return { speedKmh: plan.speedKmh, hitNet, landZ: sim.pos.z };
+  };
+
+  // Optimal peak jump smash vs standing smash from z = -4.2m
+  const standRes = traceSmashFlight({ grounded: true, posY: 0, velY: 0, z: -4.2 }, { x: 0, y: 2.30, z: -3.9 });
+  const jumpRes = traceSmashFlight({ grounded: false, posY: 0.56, velY: 0.2, z: -4.2 }, { x: 0, y: 2.58, z: -3.9 });
+  assert.equal(standRes.hitNet, false, 'Well-timed standing smash should clear net');
+  assert.equal(jumpRes.hitNet, false, 'Well-timed peak jump smash should clear net');
+  assert.ok(jumpRes.speedKmh > standRes.speedKmh, `Peak jump smash (${jumpRes.speedKmh}) must be faster than standing (${standRes.speedKmh})`);
+  assert.ok(
+    jumpRes.landZ < standRes.landZ && jumpRes.landZ > 1.8 && jumpRes.landZ <= 5.8,
+    `Peak jump smash must land sharper/shorter in-court (${jumpRes.landZ.toFixed(2)}m) than standing (${standRes.landZ.toFixed(2)}m)`
+  );
+
+  // Late / low jump smash (jumped late or descending fast into low ball) MUST hit net or sail OUT (no magic rescue!)
+  const lateLowNet = traceSmashFlight({ grounded: false, posY: 0.20, velY: -3.85, z: -4.0 }, { x: 0, y: 1.72, z: -3.8 });
+  assert.equal(lateLowNet.hitNet, true, `Late/low jump smash at y=1.72 must drive into net (landZ=${lateLowNet.landZ.toFixed(2)})`);
+
+  const lateDropOut = traceSmashFlight({ grounded: false, posY: 0.22, velY: -2.6, z: -4.2 }, { x: 0, y: 1.90, z: -3.9 }, -0.20);
+  assert.ok(
+    lateDropOut.hitNet || lateDropOut.landZ > COURT.HALF_LENGTH,
+    `Late falling jump smash at y=1.90 must hit net or fly OUT past baseline (hitNet=${lateDropOut.hitNet}, landZ=${lateDropOut.landZ.toFixed(2)})`
+  );
+}
+
+// 31. Net bounce fault finality: once shuttle hits net, AI/players CANNOT double-hit or score IN
+{
+  const netEng = new BadmintonMatchEngine('1v1', [
+    { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: 'world_tour', loadout: dummyLoadout },
+    { id: 'b1', name: 'Bot B', side: 'B', slotIndex: 0, isAI: true, difficulty: 'world_tour', loadout: dummyLoadout },
+  ]);
+  netEng.phase = 'rally';
+  // Put Bot B close to the net right as Bot B's failed net shot hits the net mesh
+  netEng.players[1].pos = { x: 0, y: 0, z: 0.48 };
+  netEng.shuttle.active = true;
+  netEng.shuttle.inPlay = true;
+  netEng.shuttle.waitingForServe = false;
+  netEng.shuttle.netFaulted = false;
+  netEng.shuttle.lastHitBy = 'b1';
+  netEng.shuttle.lastHitSide = 'B';
+  netEng.shuttle.lastShotType = 'net';
+  netEng.shuttle.pos = { x: 0, y: 1.32, z: 0.03 }; // below 1.524m net top
+  netEng.shuttle.vel = { x: 0, y: -0.4, z: -5.5 }; // heading into the net
+
+  // Step frames; shuttle hits net on Side B -> fault awarded to A immediately, Bot B must NEVER touch it!
+  let bSwungOrHitAfterNet = false;
+  for (let i = 0; i < 45; i++) {
+    netEng.step(1 / 60);
+    if (netEng.lastEvent?.type === 'hit' && netEng.lastEvent.side === 'B') {
+      bSwungOrHitAfterNet = true;
+    }
+  }
+  assert.equal(netEng.shuttle.netFaulted, true, 'Net contact must lock shuttle.netFaulted = true');
+  assert.equal(netEng.shuttle.inPlay, false, 'Net contact must lock shuttle.inPlay = false');
+  assert.equal(netEng.score.pointsA, 1, 'Team B hitting into net must award point to Team A');
+  assert.equal(netEng.score.pointsB, 0, 'Team B must NOT score after hitting net');
+  assert.equal(bSwungOrHitAfterNet, false, 'AI must never hit or score from a shuttle after net contact');
 }
 
 console.log('ALL BADMINTON ENGINE & BWF RULES TESTS PASSED!');

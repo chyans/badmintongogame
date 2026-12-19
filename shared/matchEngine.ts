@@ -48,6 +48,384 @@ export interface PlayerSlotConfig {
   loadout: CharacterLoadout;
 }
 
+export interface PlayerStepContext {
+  phase: RallyPhase;
+  format: MatchFormat;
+  score: Pick<ScoreState, 'servingPlayerId' | 'receivingPlayerId' | 'serviceBox'>;
+  shuttlePos: { x: number; y: number; z: number };
+  shuttleActive: boolean;
+  shuttleLastHitSide: TeamSide | null;
+}
+
+function mapShotToDrySwing(req: ShotType): PlayerSimState['swingKind'] {
+  if (req === 'smash') return 'swing_smash';
+  if (req === 'backhand') return 'swing_backhand';
+  if (req === 'drop') return 'swing_drop';
+  if (req === 'net') return 'swing_net';
+  if (req === 'drive') return 'swing_drive';
+  if (req === 'lift') return 'swing_lift';
+  if (req === 'clear') return 'swing_clear';
+  return 'swing_forehand';
+}
+
+export function resolvePlayerAnimState(p: PlayerSimState): CharacterAnimState {
+  if (p.swingTimer > 0) return p.swingKind;
+  if (!p.grounded) return 'jump';
+  if (p.diveTimer > 0) return 'dive';
+  if (p.lungeTimer > 0) return 'lunge';
+  if (p.splitStepTimer > 0) return 'split_step';
+
+  const spd = Math.hypot(p.vel.x, p.vel.z);
+  if (spd < 0.45) return 'idle';
+
+  const forwardSign = p.side === 'A' ? 1 : -1;
+  const fwdVel = p.vel.z * forwardSign;
+  const rightVel = p.vel.x * (p.side === 'A' ? -1 : 1);
+
+  if (Math.abs(fwdVel) >= Math.abs(rightVel) * 0.9) {
+    return fwdVel >= 0 ? 'move_forward' : 'move_back';
+  }
+  return rightVel >= 0 ? 'strafe_right' : 'strafe_left';
+}
+
+/**
+ * Shared deterministic player kinematics, charging, stamina, and court boundary step.
+ * Used by both authoritative simulation (solo & server) and client-side online prediction.
+ */
+export function stepPlayerSimulation(
+  p: PlayerSimState,
+  inp: PlayerInputState,
+  dt: number,
+  frozenOnCourt: boolean,
+  ctx: PlayerStepContext
+): void {
+  p.animTime += dt;
+  p.splitStepCooldown = Math.max(0, p.splitStepCooldown - dt);
+  p.splitStepTimer = Math.max(0, p.splitStepTimer - dt);
+  p.splitStepBoostTimer = Math.max(0, p.splitStepBoostTimer - dt);
+  p.lungeTimer = Math.max(0, p.lungeTimer - dt);
+  p.diveTimer = Math.max(0, p.diveTimer - dt);
+  p.diveCooldown = Math.max(0, p.diveCooldown - dt);
+  p.staminaRegenDelay = Math.max(0, p.staminaRegenDelay - dt);
+  p.lastReleaseTimer = Math.max(0, p.lastReleaseTimer - dt);
+  if (p.diveTimer <= 0 && p.fatigueTimer > 0) {
+    p.fatigueTimer = Math.max(0, p.fatigueTimer - dt);
+  }
+  p.swingTimer = Math.max(0, p.swingTimer - dt);
+  if (p.bufferedShotTimer > 0) {
+    p.bufferedShotTimer = Math.max(0, p.bufferedShotTimer - dt);
+    if (p.bufferedShotTimer <= 0) p.bufferedShot = null;
+  }
+
+  const inActiveRally = ctx.phase === 'rally' || ctx.phase === 'serve_flight';
+
+  let resolvedHumanCharge: number | null = null;
+  if (!p.isAI) {
+    if (frozenOnCourt || !inActiveRally || inp.cancelCharge || inp.dive) {
+      p.chargeActive = false;
+      p.chargeShotType = null;
+      p.chargeHoldTime = 0;
+      p.chargeLevel = 0;
+      p.chargeZone = 'low';
+    } else if (inp.chargingShot && SHOT_CHARGE_PROFILES[inp.chargingShot].chargeable) {
+      const profile = SHOT_CHARGE_PROFILES[inp.chargingShot];
+      const chargeFx = getStaminaEffects(p.stamina);
+      const maxCap = getMaxChargeCap(p.stamina, inp.chargingShot);
+      if (!p.chargeActive || p.chargeShotType !== inp.chargingShot) {
+        p.chargeActive = true;
+        p.chargeShotType = inp.chargingShot;
+        p.chargeHoldTime = 0;
+        p.chargeLevel = 0;
+      }
+      p.chargeHoldTime += dt;
+      p.chargeLevel = Math.min(
+        maxCap,
+        p.chargeLevel + (dt * chargeFx.chargeSpeedMult) / profile.chargeTimeSec
+      );
+      p.chargeZone = getChargeZone(p.chargeLevel);
+    } else if (p.chargeActive && inp.shotRequest) {
+      const profile = SHOT_CHARGE_PROFILES[inp.shotRequest];
+      const maxCap = getMaxChargeCap(p.stamina, inp.shotRequest);
+      resolvedHumanCharge =
+        p.chargeHoldTime < CHARGE_ZONES.QUICK_TAP_THRESHOLD_SEC
+          ? Math.min(maxCap, profile.quickTapCharge)
+          : Math.min(maxCap, p.chargeLevel);
+      p.lastReleaseCharge = resolvedHumanCharge;
+      p.lastReleaseZone = getChargeZone(resolvedHumanCharge);
+      p.lastReleaseShotType = inp.shotRequest;
+      p.lastReleasePerfect = isPerfectCharge(resolvedHumanCharge) && p.stamina >= 25;
+      p.lastReleaseTimer = CHARGE_ZONES.RELEASE_FEEDBACK_SEC;
+      p.chargeActive = false;
+      p.chargeShotType = null;
+      p.chargeHoldTime = 0;
+      p.chargeLevel = 0;
+      p.chargeZone = 'low';
+    } else if (p.chargeActive && !inp.chargingShot) {
+      p.chargeActive = false;
+      p.chargeShotType = null;
+      p.chargeHoldTime = 0;
+      p.chargeLevel = 0;
+      p.chargeZone = 'low';
+    }
+  }
+
+  if (!p.isAI && inp.shotRequest) {
+    const clampedInputCharge = Math.max(0, Math.min(1, inp.shotCharge));
+    const finalCharge = resolvedHumanCharge !== null ? resolvedHumanCharge : clampedInputCharge;
+    p.bufferedShot = inp.shotRequest;
+    p.bufferedShotTimer =
+      p.lungeTimer > 0
+        ? PLAYER_PARAMS.SWING_BUFFER_WINDOW + 0.06
+        : inp.shotRequest === 'net'
+        ? PLAYER_PARAMS.SWING_BUFFER_WINDOW
+        : PLAYER_PARAMS.STRIKE_BUFFER_WINDOW;
+    p.bufferedAimX = inp.aimX;
+    p.bufferedAimZ = inp.aimZ;
+    p.bufferedPitch = inp.lookPitch ?? -0.31;
+    p.bufferedCharge = finalCharge;
+
+    if (resolvedHumanCharge === null && inActiveRally && SHOT_CHARGE_PROFILES[inp.shotRequest].chargeable) {
+      p.lastReleaseCharge = finalCharge;
+      p.lastReleaseZone = getChargeZone(finalCharge);
+      p.lastReleaseShotType = inp.shotRequest;
+      p.lastReleasePerfect = isPerfectCharge(finalCharge) && p.stamina >= 25;
+      p.lastReleaseTimer = CHARGE_ZONES.RELEASE_FEEDBACK_SEC;
+    }
+
+    const shuttleOnOppSide =
+      inActiveRally &&
+      (ctx.shuttleLastHitSide === p.side ||
+        (p.side === 'A' ? ctx.shuttlePos.z >= 0.35 : ctx.shuttlePos.z <= -0.35));
+    if (shuttleOnOppSide && p.swingTimer <= 0.04) {
+      const dryKind = mapShotToDrySwing(inp.shotRequest);
+      p.swingKind = dryKind;
+      p.swingHand = dryKind === 'swing_backhand' ? 'backhand' : 'forehand';
+      p.swingDuration = dryKind === 'swing_smash' || dryKind === 'swing_backhand' ? 0.44 : 0.32;
+      p.swingTimer = p.swingDuration;
+    }
+  }
+
+  if (frozenOnCourt) {
+    p.vel.x *= Math.max(0, 1 - 12 * dt);
+    p.vel.z *= Math.max(0, 1 - 12 * dt);
+    p.animState = 'idle';
+    p.stamina = Math.min(STAMINA_CONFIG.MAX, p.stamina + STAMINA_CONFIG.REGEN_BETWEEN_RALLIES * dt);
+    p.staminaTier = getStaminaTier(p.stamina);
+    return;
+  }
+
+  const staminaFx = getStaminaEffects(p.stamina);
+  const moveMag = Math.hypot(inp.moveX, inp.moveZ);
+  const dirX = moveMag > 0.05 ? inp.moveX / Math.max(1, moveMag) : 0;
+  const dirZ = moveMag > 0.05 ? inp.moveZ / Math.max(1, moveMag) : 0;
+
+  if (
+    inp.splitStep &&
+    p.grounded &&
+    p.splitStepCooldown <= 0 &&
+    p.lungeTimer <= 0 &&
+    ctx.phase !== 'pre_serve'
+  ) {
+    p.splitStepTimer = PLAYER_PARAMS.SPLIT_STEP_DURATION;
+    p.splitStepBoostTimer = PLAYER_PARAMS.SPLIT_STEP_WINDOW;
+    p.splitStepCooldown = PLAYER_PARAMS.SPLIT_STEP_COOLDOWN * staminaFx.recoveryDelayMult;
+    p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_SPLIT_STEP * staminaFx.costMult);
+    p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
+  }
+
+  if (
+    inp.lunge &&
+    p.grounded &&
+    p.lungeTimer <= 0 &&
+    p.diveTimer <= 0 &&
+    p.fatigueTimer <= 0.6 &&
+    ctx.phase !== 'pre_serve'
+  ) {
+    let lungeDirX = dirX;
+    let lungeDirZ = dirZ;
+    if (moveMag <= 0.15) {
+      const sdxL = ctx.shuttlePos.x - p.pos.x;
+      const sdzL = ctx.shuttlePos.z - p.pos.z;
+      const sDistL = Math.hypot(sdxL, sdzL);
+      if (ctx.shuttleActive && sDistL > 0.1) {
+        lungeDirX = sdxL / sDistL;
+        lungeDirZ = sdzL / sDistL;
+      } else {
+        lungeDirZ = p.side === 'A' ? 1 : -1;
+      }
+    }
+
+    p.lungeTimer = PLAYER_PARAMS.LUNGE_DURATION;
+    p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_LUNGE * staminaFx.costMult);
+    p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
+    p.vel.x = lungeDirX * PLAYER_PARAMS.LUNGE_SPEED * staminaFx.speedMult;
+    p.vel.z = lungeDirZ * PLAYER_PARAMS.LUNGE_SPEED * staminaFx.speedMult;
+  }
+
+  if (
+    inp.dive &&
+    p.grounded &&
+    p.diveTimer <= 0 &&
+    p.diveCooldown <= 0 &&
+    p.fatigueTimer <= 0.35 &&
+    ctx.phase !== 'pre_serve'
+  ) {
+    let diveDirX = dirX;
+    let diveDirZ = dirZ;
+    const sdx = ctx.shuttlePos.x - p.pos.x;
+    const sdz = ctx.shuttlePos.z - p.pos.z;
+    const sDist = Math.hypot(sdx, sdz);
+    const shuttleOnMyHalf =
+      ctx.shuttleActive &&
+      ((p.side === 'A' && ctx.shuttlePos.z < 0.25) ||
+        (p.side === 'B' && ctx.shuttlePos.z > -0.25));
+
+    if (moveMag <= 0.15) {
+      if (sDist > 0.1) {
+        diveDirX = sdx / sDist;
+        diveDirZ = sdz / sDist;
+      } else {
+        diveDirZ = p.side === 'A' ? 1 : -1;
+      }
+    } else if (shuttleOnMyHalf && sDist > 0.15) {
+      const hx = dirX * 0.48 + (sdx / sDist) * 0.52;
+      const hz = dirZ * 0.48 + (sdz / sDist) * 0.52;
+      const hLen = Math.hypot(hx, hz) || 1;
+      diveDirX = hx / hLen;
+      diveDirZ = hz / hLen;
+    }
+    p.diveTimer = PLAYER_PARAMS.DIVE_DURATION;
+    p.diveCooldown = PLAYER_PARAMS.DIVE_COOLDOWN;
+    p.fatigueTimer = PLAYER_PARAMS.DIVE_FATIGUE_DURATION;
+    p.lungeTimer = 0;
+    p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_DIVE * staminaFx.costMult);
+    p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC * 1.5;
+    p.vel.x = diveDirX * PLAYER_PARAMS.DIVE_SPEED * (0.86 + 0.14 * staminaFx.speedMult);
+    p.vel.z = diveDirZ * PLAYER_PARAMS.DIVE_SPEED * (0.86 + 0.14 * staminaFx.speedMult);
+    if (!p.isAI && !inp.shotRequest) {
+      p.bufferedShot = 'net';
+      p.bufferedShotTimer = Math.min(0.48, PLAYER_PARAMS.DIVE_DURATION);
+      p.bufferedAimX = inp.aimX;
+      p.bufferedAimZ = inp.aimZ;
+      p.bufferedPitch = -0.31;
+      p.bufferedCharge = 0.48;
+    }
+  }
+
+  if (
+    inp.jump &&
+    p.grounded &&
+    p.diveTimer <= 0 &&
+    p.fatigueTimer <= 0.6 &&
+    ctx.phase !== 'pre_serve'
+  ) {
+    p.grounded = false;
+    p.vel.y = PLAYER_PARAMS.JUMP_VELOCITY * staminaFx.jumpMult;
+    p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_JUMP * staminaFx.costMult);
+    p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
+  }
+
+  if (p.diveTimer > 0) {
+    const diveProg = 1 - p.diveTimer / PLAYER_PARAMS.DIVE_DURATION;
+    const dragRate = diveProg < 0.44 ? 3.2 : 9.8;
+    p.vel.x *= Math.max(0, 1 - dragRate * dt);
+    p.vel.z *= Math.max(0, 1 - dragRate * dt);
+  } else if (p.lungeTimer > 0) {
+    const lungeProg = 1 - p.lungeTimer / PLAYER_PARAMS.LUNGE_DURATION;
+    const lungeDrag = lungeProg < 0.32 ? 3.0 : 7.2;
+    p.vel.x *= Math.max(0, 1 - lungeDrag * dt);
+    p.vel.z *= Math.max(0, 1 - lungeDrag * dt);
+  } else if (ctx.phase === 'pre_serve') {
+    const spd = 2.0;
+    p.vel.x = dirX * spd;
+    p.vel.z = dirZ * spd;
+    p.stamina = Math.min(STAMINA_CONFIG.MAX, p.stamina + STAMINA_CONFIG.REGEN_BETWEEN_RALLIES * dt);
+  } else {
+    const isDiveFatigued = p.fatigueTimer > 0;
+    const sprinting = inp.sprint && !isDiveFatigued && p.stamina > 1 && moveMag > 0.25;
+    if (sprinting) {
+      p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.SPRINT_PER_SEC * staminaFx.costMult * dt);
+      p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
+    } else if (moveMag > 0.35) {
+      p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.MOVE_NORMAL_PER_SEC * Math.min(1, moveMag) * dt);
+    } else if (p.staminaRegenDelay <= 0 && p.grounded && !p.chargeActive) {
+      const baseRegen =
+        moveMag < 0.08
+          ? STAMINA_CONFIG.REGEN_IN_RALLY_IDLE
+          : STAMINA_CONFIG.REGEN_IN_RALLY_SLOW_MOVE;
+      const regenScale = isDiveFatigued ? PLAYER_PARAMS.FATIGUE_REGEN_MULT : 1.0;
+      p.stamina = Math.min(STAMINA_CONFIG.MAX, p.stamina + baseRegen * regenScale * dt);
+    }
+
+    const fatigueRatio = isDiveFatigued
+      ? Math.min(1, p.fatigueTimer / PLAYER_PARAMS.DIVE_FATIGUE_DURATION)
+      : 0;
+    const diveFatigueMult = 1 - fatigueRatio * (1 - PLAYER_PARAMS.FATIGUE_SPEED_MULT);
+    const boostMult = p.splitStepBoostTimer > 0 ? PLAYER_PARAMS.SPLIT_STEP_BOOST : 1.0;
+    const baseMax =
+      (sprinting ? PLAYER_PARAMS.SPRINT_SPEED : PLAYER_PARAMS.BASE_SPEED) *
+      staminaFx.speedMult *
+      diveFatigueMult *
+      boostMult;
+
+    const targetVx = dirX * baseMax;
+    const targetVz = dirZ * baseMax;
+    const accel = (moveMag > 0.05 ? PLAYER_PARAMS.ACCEL : PLAYER_PARAMS.DECEL) * staminaFx.accelMult;
+    const blend = Math.min(1, accel * dt);
+
+    p.vel.x += (targetVx - p.vel.x) * blend;
+    p.vel.z += (targetVz - p.vel.z) * blend;
+  }
+
+  if (!p.grounded) {
+    p.vel.y -= 17.5 * dt;
+    p.pos.y += p.vel.y * dt;
+    if (p.pos.y <= 0) {
+      p.pos.y = 0;
+      p.vel.y = 0;
+      p.grounded = true;
+    }
+  }
+
+  p.pos.x += p.vel.x * dt;
+  p.pos.z += p.vel.z * dt;
+
+  if (ctx.phase === 'pre_serve') {
+    if (p.id === ctx.score.servingPlayerId || p.id === ctx.score.receivingPlayerId) {
+      const boxRange = getBoxXRange(p.side, ctx.score.serviceBox, ctx.format);
+      p.pos.x = Math.max(boxRange.minX + 0.25, Math.min(boxRange.maxX - 0.25, p.pos.x));
+      const minZ = COURT.SHORT_SERVICE_LINE + 0.28;
+      const maxZ =
+        (p.id === ctx.score.servingPlayerId && ctx.format === '2v2'
+          ? COURT.DOUBLES_LONG_SERVICE_Z
+          : COURT.HALF_LENGTH) - 0.28;
+      if (p.side === 'A') {
+        p.pos.z = Math.max(-maxZ, Math.min(-minZ, p.pos.z));
+      } else {
+        p.pos.z = Math.max(minZ, Math.min(maxZ, p.pos.z));
+      }
+    }
+  } else {
+    p.pos.x = Math.max(-5.05, Math.min(5.05, p.pos.x));
+    if (p.side === 'A') {
+      p.pos.z = Math.max(-8.75, Math.min(-0.26, p.pos.z));
+    } else {
+      p.pos.z = Math.max(0.26, Math.min(8.75, p.pos.z));
+    }
+  }
+
+  if (typeof inp.lookYaw === 'number' && !p.isAI) {
+    p.facingYaw = inp.lookYaw;
+  } else {
+    const targetYaw = p.side === 'A' ? 0 : Math.PI;
+    const moveYawOffset = Math.max(-0.35, Math.min(0.35, p.vel.x * 0.06 * (p.side === 'A' ? 1 : -1)));
+    p.facingYaw = targetYaw + moveYawOffset;
+  }
+
+  p.staminaTier = getStaminaTier(p.stamina);
+  p.animState = resolvePlayerAnimState(p);
+}
+
 export class BadmintonMatchEngine {
   public format: MatchFormat;
   public players: PlayerSimState[];
@@ -65,6 +443,7 @@ export class BadmintonMatchEngine {
   private teamAIds: string[];
   private teamBIds: string[];
   private inputs = new Map<string, PlayerInputState>();
+  private preWindPlayerIds = new Set<string>();
 
   constructor(format: MatchFormat, slots: PlayerSlotConfig[]) {
     this.format = format;
@@ -137,6 +516,7 @@ export class BadmintonMatchEngine {
       lastShotType: null,
       lastHitSpeedKmh: 0,
       clippedNet: false,
+      netFaulted: false,
     };
 
     this.resetPositionsForServe();
@@ -241,9 +621,11 @@ export class BadmintonMatchEngine {
     this.shuttle.lastHitBy = null;
     this.shuttle.lastHitSide = null;
     this.shuttle.clippedNet = false;
+    this.shuttle.netFaulted = false;
     this.phase = 'pre_serve';
     this.phaseTimer = 0.35;
     this.rallyShots = 0;
+    this.preWindPlayerIds.clear();
 
     this.emitEvent(
       'serve_ready',
@@ -379,6 +761,8 @@ export class BadmintonMatchEngine {
     if (physOutcome.hitNetSolid) {
       const hitterSide = this.shuttle.lastHitSide ?? 'A';
       const winner: TeamSide = hitterSide === 'A' ? 'B' : 'A';
+      this.shuttle.inPlay = false;
+      this.shuttle.netFaulted = true;
       this.finishRally(winner, 'Net fault!', 'fault');
       return;
     }
@@ -398,408 +782,14 @@ export class BadmintonMatchEngine {
     dt: number,
     frozenOnCourt: boolean
   ): void {
-    p.animTime += dt;
-    p.splitStepCooldown = Math.max(0, p.splitStepCooldown - dt);
-    p.splitStepTimer = Math.max(0, p.splitStepTimer - dt);
-    p.splitStepBoostTimer = Math.max(0, p.splitStepBoostTimer - dt);
-    p.lungeTimer = Math.max(0, p.lungeTimer - dt);
-    p.diveTimer = Math.max(0, p.diveTimer - dt);
-    p.diveCooldown = Math.max(0, p.diveCooldown - dt);
-    p.staminaRegenDelay = Math.max(0, p.staminaRegenDelay - dt);
-    p.lastReleaseTimer = Math.max(0, p.lastReleaseTimer - dt);
-    // Post-dive fatigue counts down once the player finishes getting up off the court
-    if (p.diveTimer <= 0 && p.fatigueTimer > 0) {
-      p.fatigueTimer = Math.max(0, p.fatigueTimer - dt);
-    }
-    p.swingTimer = Math.max(0, p.swingTimer - dt);
-    if (p.bufferedShotTimer > 0) {
-      p.bufferedShotTimer = Math.max(0, p.bufferedShotTimer - dt);
-      if (p.bufferedShotTimer <= 0) p.bufferedShot = null;
-    }
-
-    const inActiveRally = this.phase === 'rally' || this.phase === 'serve_flight';
-
-    // Authoritative frame-rate-independent Shot Charging & Clean Cancellation
-    let resolvedHumanCharge: number | null = null;
-    if (!p.isAI) {
-      if (frozenOnCourt || !inActiveRally || inp.cancelCharge || inp.dive) {
-        // Interruption / cancel clears active charge with ZERO stamina penalty or accidental swing
-        p.chargeActive = false;
-        p.chargeShotType = null;
-        p.chargeHoldTime = 0;
-        p.chargeLevel = 0;
-        p.chargeZone = 'low';
-      } else if (inp.chargingShot && SHOT_CHARGE_PROFILES[inp.chargingShot].chargeable) {
-        const profile = SHOT_CHARGE_PROFILES[inp.chargingShot];
-        const chargeFx = getStaminaEffects(p.stamina);
-        const maxCap = getMaxChargeCap(p.stamina, inp.chargingShot);
-        if (!p.chargeActive || p.chargeShotType !== inp.chargingShot) {
-          p.chargeActive = true;
-          p.chargeShotType = inp.chargingShot;
-          p.chargeHoldTime = 0;
-          p.chargeLevel = 0;
-        }
-        p.chargeHoldTime += dt;
-        // Tired players charge noticeably slower AND hit a physical stamina power ceiling!
-        p.chargeLevel = Math.min(
-          maxCap,
-          p.chargeLevel + (dt * chargeFx.chargeSpeedMult) / profile.chargeTimeSec
-        );
-        p.chargeZone = getChargeZone(p.chargeLevel);
-      } else if (p.chargeActive && inp.shotRequest) {
-        // Button released -> lock authoritative charge accumulated by the simulation!
-        const profile = SHOT_CHARGE_PROFILES[inp.shotRequest];
-        const maxCap = getMaxChargeCap(p.stamina, inp.shotRequest);
-        resolvedHumanCharge =
-          p.chargeHoldTime < CHARGE_ZONES.QUICK_TAP_THRESHOLD_SEC
-            ? Math.min(maxCap, profile.quickTapCharge)
-            : Math.min(maxCap, p.chargeLevel);
-        p.lastReleaseCharge = resolvedHumanCharge;
-        p.lastReleaseZone = getChargeZone(resolvedHumanCharge);
-        p.lastReleaseShotType = inp.shotRequest;
-        p.lastReleasePerfect = isPerfectCharge(resolvedHumanCharge) && p.stamina >= 25;
-        p.lastReleaseTimer = CHARGE_ZONES.RELEASE_FEEDBACK_SEC;
-        p.chargeActive = false;
-        p.chargeShotType = null;
-        p.chargeHoldTime = 0;
-        p.chargeLevel = 0;
-        p.chargeZone = 'low';
-      } else if (p.chargeActive && !inp.chargingShot) {
-        // Released without firing (e.g. cancelled externally) -> clean reset, zero stamina loss
-        p.chargeActive = false;
-        p.chargeShotType = null;
-        p.chargeHoldTime = 0;
-        p.chargeLevel = 0;
-        p.chargeZone = 'low';
-      }
-    }
-
-    // Latch new human swing input into the 180ms forgiveness buffer
-    if (!p.isAI && inp.shotRequest) {
-      const clampedInputCharge = Math.max(0, Math.min(1, inp.shotCharge));
-      const finalCharge = resolvedHumanCharge !== null ? resolvedHumanCharge : clampedInputCharge;
-      p.bufferedShot = inp.shotRequest;
-      p.bufferedShotTimer =
-        p.lungeTimer > 0
-          ? PLAYER_PARAMS.SWING_BUFFER_WINDOW + 0.06
-          : inp.shotRequest === 'net'
-          ? PLAYER_PARAMS.SWING_BUFFER_WINDOW
-          : PLAYER_PARAMS.STRIKE_BUFFER_WINDOW;
-      p.bufferedAimX = inp.aimX;
-      p.bufferedAimZ = inp.aimZ;
-      p.bufferedPitch = inp.lookPitch ?? -0.31;
-      p.bufferedCharge = finalCharge;
-
-      if (resolvedHumanCharge === null && inActiveRally && SHOT_CHARGE_PROFILES[inp.shotRequest].chargeable) {
-        p.lastReleaseCharge = finalCharge;
-        p.lastReleaseZone = getChargeZone(finalCharge);
-        p.lastReleaseShotType = inp.shotRequest;
-        p.lastReleasePerfect = isPerfectCharge(finalCharge) && p.stamina >= 25;
-        p.lastReleaseTimer = CHARGE_ZONES.RELEASE_FEEDBACK_SEC;
-      }
-
-      // Play immediate visual shadow-swing when shuttle is on opponent's half (cannot legally hit yet)
-      const shuttleOnOppSide =
-        inActiveRally &&
-        (this.shuttle.lastHitSide === p.side ||
-          (p.side === 'A' ? this.shuttle.pos.z >= 0.35 : this.shuttle.pos.z <= -0.35));
-      if (shuttleOnOppSide && p.swingTimer <= 0.04) {
-        const dryKind = this.mapShotToDrySwing(inp.shotRequest);
-        p.swingKind = dryKind;
-        p.swingHand = dryKind === 'swing_backhand' ? 'backhand' : 'forehand';
-        p.swingDuration = dryKind === 'swing_smash' || dryKind === 'swing_backhand' ? 0.44 : 0.32;
-        p.swingTimer = p.swingDuration;
-      }
-    }
-
-    if (frozenOnCourt) {
-      p.vel.x *= Math.max(0, 1 - 12 * dt);
-      p.vel.z *= Math.max(0, 1 - 12 * dt);
-      p.animState = 'idle';
-      // Smooth continuous stamina recovery between rallies (point_over / interval)
-      p.stamina = Math.min(STAMINA_CONFIG.MAX, p.stamina + STAMINA_CONFIG.REGEN_BETWEEN_RALLIES * dt);
-      p.staminaTier = getStaminaTier(p.stamina);
-      return;
-    }
-
-    const staminaFx = getStaminaEffects(p.stamina);
-    const moveMag = Math.hypot(inp.moveX, inp.moveZ);
-    const dirX = moveMag > 0.05 ? inp.moveX / Math.max(1, moveMag) : 0;
-    const dirZ = moveMag > 0.05 ? inp.moveZ / Math.max(1, moveMag) : 0;
-
-    // Trigger split-step (never disabled at 0% stamina; scaled by fatigue)
-    if (
-      inp.splitStep &&
-      p.grounded &&
-      p.splitStepCooldown <= 0 &&
-      p.lungeTimer <= 0 &&
-      this.phase !== 'pre_serve'
-    ) {
-      p.splitStepTimer = PLAYER_PARAMS.SPLIT_STEP_DURATION;
-      p.splitStepBoostTimer = PLAYER_PARAMS.SPLIT_STEP_WINDOW;
-      p.splitStepCooldown = PLAYER_PARAMS.SPLIT_STEP_COOLDOWN * staminaFx.recoveryDelayMult;
-      p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_SPLIT_STEP * staminaFx.costMult);
-      p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
-    }
-
-    // Trigger defensive / reach lunge anywhere on court (front, mid, or back court).
-    // Does NOT auto-hit the shuttle: extends reach so the player can manually lob, drive, forehand, or backhand!
-    if (
-      inp.lunge &&
-      p.grounded &&
-      p.lungeTimer <= 0 &&
-      p.diveTimer <= 0 &&
-      p.fatigueTimer <= 0.6 &&
-      this.phase !== 'pre_serve'
-    ) {
-      let lungeDirX = dirX;
-      let lungeDirZ = dirZ;
-      const sdxL = this.shuttle.pos.x - p.pos.x;
-      const sdzL = this.shuttle.pos.z - p.pos.z;
-      const sDistL = Math.hypot(sdxL, sdzL);
-      const shuttleOnMyHalfL =
-        this.shuttle.active &&
-        ((p.side === 'A' && this.shuttle.pos.z < 0.35) ||
-          (p.side === 'B' && this.shuttle.pos.z > -0.35));
-
-      if (moveMag <= 0.15) {
-        if (this.shuttle.active && sDistL > 0.1) {
-          lungeDirX = sdxL / sDistL;
-          lungeDirZ = sdzL / sDistL;
-        } else {
-          lungeDirZ = p.side === 'A' ? 1 : -1;
-        }
-      } else if (shuttleOnMyHalfL && sDistL > 0.15) {
-        // Subtle directional assist toward shuttle if moving roughly toward the ball
-        const dot = dirX * (sdxL / sDistL) + dirZ * (sdzL / sDistL);
-        if (dot > 0.25) {
-          const lx = dirX * 0.68 + (sdxL / sDistL) * 0.32;
-          const lz = dirZ * 0.68 + (sdzL / sDistL) * 0.32;
-          const lLen = Math.hypot(lx, lz) || 1;
-          lungeDirX = lx / lLen;
-          lungeDirZ = lz / lLen;
-        }
-      }
-
-      p.lungeTimer = PLAYER_PARAMS.LUNGE_DURATION;
-      p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_LUNGE * staminaFx.costMult);
-      p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
-      p.vel.x = lungeDirX * PLAYER_PARAMS.LUNGE_SPEED * staminaFx.speedMult;
-      p.vel.z = lungeDirZ * PLAYER_PARAMS.LUNGE_SPEED * staminaFx.speedMult;
-    }
-
-    // Trigger full-body drop-down dive anywhere on court (costs stamina + post-dive fatigue;
-    // forecourt dives scoop cleanly over the net, while mid/back-court dives fall short on your own side!)
-    if (
-      inp.dive &&
-      p.grounded &&
-      p.diveTimer <= 0 &&
-      p.diveCooldown <= 0 &&
-      p.fatigueTimer <= 0.35 &&
-      this.phase !== 'pre_serve'
-    ) {
-      let diveDirX = dirX;
-      let diveDirZ = dirZ;
-      const sdx = this.shuttle.pos.x - p.pos.x;
-      const sdz = this.shuttle.pos.z - p.pos.z;
-      const sDist = Math.hypot(sdx, sdz);
-      const shuttleOnMyHalf =
-        this.shuttle.active &&
-        ((p.side === 'A' && this.shuttle.pos.z < 0.25) ||
-          (p.side === 'B' && this.shuttle.pos.z > -0.25));
-
-      if (moveMag <= 0.15) {
-        if (sDist > 0.1) {
-          diveDirX = sdx / sDist;
-          diveDirZ = sdz / sDist;
-        } else {
-          diveDirZ = p.side === 'A' ? 1 : -1;
-        }
-      } else if (shuttleOnMyHalf && sDist > 0.15) {
-        // Gentle homing assist toward the incoming shuttle while still respecting player direction
-        const hx = dirX * 0.48 + (sdx / sDist) * 0.52;
-        const hz = dirZ * 0.48 + (sdz / sDist) * 0.52;
-        const hLen = Math.hypot(hx, hz) || 1;
-        diveDirX = hx / hLen;
-        diveDirZ = hz / hLen;
-      }
-      p.diveTimer = PLAYER_PARAMS.DIVE_DURATION;
-      p.diveCooldown = PLAYER_PARAMS.DIVE_COOLDOWN;
-      p.fatigueTimer = PLAYER_PARAMS.DIVE_FATIGUE_DURATION;
-      p.lungeTimer = 0;
-      p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_DIVE * staminaFx.costMult);
-      p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC * 1.5;
-      p.vel.x = diveDirX * PLAYER_PARAMS.DIVE_SPEED * (0.86 + 0.14 * staminaFx.speedMult);
-      p.vel.z = diveDirZ * PLAYER_PARAMS.DIVE_SPEED * (0.86 + 0.14 * staminaFx.speedMult);
-      // Directly net the shuttle automatically as soon as the dive reaches it
-      if (!p.isAI && !inp.shotRequest) {
-        p.bufferedShot = 'net';
-        p.bufferedShotTimer = Math.min(0.48, PLAYER_PARAMS.DIVE_DURATION);
-        p.bufferedAimX = inp.aimX;
-        p.bufferedAimZ = inp.aimZ;
-        p.bufferedPitch = -0.31; // soft neutral net scoop regardless of camera tilt
-        p.bufferedCharge = 0.48; // controlled optimal dive net scoop
-      }
-    }
-
-    // Trigger jump (scales jump height by stamina fatigue tier; disabled only during heavy post-dive recovery!)
-    if (
-      inp.jump &&
-      p.grounded &&
-      p.diveTimer <= 0 &&
-      p.fatigueTimer <= 0.6 &&
-      this.phase !== 'pre_serve'
-    ) {
-      p.grounded = false;
-      p.vel.y = PLAYER_PARAMS.JUMP_VELOCITY * staminaFx.jumpMult;
-      p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.COST_JUMP * staminaFx.costMult);
-      p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
-    }
-
-    // Horizontal velocity update with authentic footwork inertia, stamina fatigue & regeneration
-    if (p.diveTimer > 0) {
-      const diveProg = 1 - p.diveTimer / PLAYER_PARAMS.DIVE_DURATION;
-      // Explosive glide during launch/reach (0..0.44), strong court friction on slide/push-up (0.44..1.0)
-      const dragRate = diveProg < 0.44 ? 3.2 : 9.8;
-      p.vel.x *= Math.max(0, 1 - dragRate * dt);
-      p.vel.z *= Math.max(0, 1 - dragRate * dt);
-    } else if (p.lungeTimer > 0) {
-      const lungeProg = 1 - p.lungeTimer / PLAYER_PARAMS.LUNGE_DURATION;
-      const lungeDrag = lungeProg < 0.32 ? 3.0 : 7.2;
-      p.vel.x *= Math.max(0, 1 - lungeDrag * dt);
-      p.vel.z *= Math.max(0, 1 - lungeDrag * dt);
-    } else if (this.phase === 'pre_serve') {
-      // Allow subtle positioning adjustments inside legal service box + continuous between-rally stamina recovery
-      const spd = 2.0;
-      p.vel.x = dirX * spd;
-      p.vel.z = dirZ * spd;
-      p.stamina = Math.min(STAMINA_CONFIG.MAX, p.stamina + STAMINA_CONFIG.REGEN_BETWEEN_RALLIES * dt);
-    } else {
-      const isDiveFatigued = p.fatigueTimer > 0;
-      const sprinting = inp.sprint && !isDiveFatigued && p.stamina > 1 && moveMag > 0.25;
-      if (sprinting) {
-        p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.SPRINT_PER_SEC * staminaFx.costMult * dt);
-        p.staminaRegenDelay = STAMINA_CONFIG.REGEN_DELAY_AFTER_ACTION_SEC;
-      } else if (moveMag > 0.35) {
-        // Low continuous movement drain while actively running (prevents regenerating during constant movement)
-        p.stamina = Math.max(0, p.stamina - STAMINA_CONFIG.MOVE_NORMAL_PER_SEC * Math.min(1, moveMag) * dt);
-      } else if (p.staminaRegenDelay <= 0 && p.grounded && !p.chargeActive) {
-        // Gradual in-rally recovery only when planted or moving very slowly
-        const baseRegen =
-          moveMag < 0.08
-            ? STAMINA_CONFIG.REGEN_IN_RALLY_IDLE
-            : STAMINA_CONFIG.REGEN_IN_RALLY_SLOW_MOVE;
-        const regenScale = isDiveFatigued ? PLAYER_PARAMS.FATIGUE_REGEN_MULT : 1.0;
-        p.stamina = Math.min(STAMINA_CONFIG.MAX, p.stamina + baseRegen * regenScale * dt);
-      }
-
-      // Post-dive fatigue progressively slows movement right after getting up off the court
-      const fatigueRatio = isDiveFatigued
-        ? Math.min(1, p.fatigueTimer / PLAYER_PARAMS.DIVE_FATIGUE_DURATION)
-        : 0;
-      const diveFatigueMult = 1 - fatigueRatio * (1 - PLAYER_PARAMS.FATIGUE_SPEED_MULT);
-      const boostMult =
-        p.splitStepBoostTimer > 0 ? PLAYER_PARAMS.SPLIT_STEP_BOOST : 1.0;
-      const baseMax =
-        (sprinting ? PLAYER_PARAMS.SPRINT_SPEED : PLAYER_PARAMS.BASE_SPEED) *
-        staminaFx.speedMult *
-        diveFatigueMult *
-        boostMult;
-
-      const targetVx = dirX * baseMax;
-      const targetVz = dirZ * baseMax;
-      const accel =
-        (moveMag > 0.05 ? PLAYER_PARAMS.ACCEL : PLAYER_PARAMS.DECEL) * staminaFx.accelMult;
-      const blend = Math.min(1, accel * dt);
-
-      p.vel.x += (targetVx - p.vel.x) * blend;
-      p.vel.z += (targetVz - p.vel.z) * blend;
-    }
-
-    // Vertical physics (jump / split-step hop)
-    if (!p.grounded) {
-      p.vel.y -= 17.5 * dt; // snappy athletic gravity
-      p.pos.y += p.vel.y * dt;
-      if (p.pos.y <= 0) {
-        p.pos.y = 0;
-        p.vel.y = 0;
-        p.grounded = true;
-      }
-    }
-
-    p.pos.x += p.vel.x * dt;
-    p.pos.z += p.vel.z * dt;
-
-    // Enforce court / net / pre-serve boundaries
-    if (this.phase === 'pre_serve') {
-      if (p.id === this.score.servingPlayerId || p.id === this.score.receivingPlayerId) {
-        const boxRange = getBoxXRange(p.side, this.score.serviceBox, this.format);
-        p.pos.x = Math.max(boxRange.minX + 0.25, Math.min(boxRange.maxX - 0.25, p.pos.x));
-        const minZ = COURT.SHORT_SERVICE_LINE + 0.28;
-        const maxZ =
-          (p.id === this.score.servingPlayerId && this.format === '2v2'
-            ? COURT.DOUBLES_LONG_SERVICE_Z
-            : COURT.HALF_LENGTH) - 0.28;
-        if (p.side === 'A') {
-          p.pos.z = Math.max(-maxZ, Math.min(-minZ, p.pos.z));
-        } else {
-          p.pos.z = Math.max(minZ, Math.min(maxZ, p.pos.z));
-        }
-      }
-    } else {
-      p.pos.x = Math.max(-5.05, Math.min(5.05, p.pos.x));
-      if (p.side === 'A') {
-        p.pos.z = Math.max(-8.75, Math.min(-0.26, p.pos.z));
-      } else {
-        p.pos.z = Math.max(0.26, Math.min(8.75, p.pos.z));
-      }
-    }
-
-    // Face toward camera look direction / movement direction while keeping natural rally orientation
-    if (typeof inp.lookYaw === 'number' && !p.isAI) {
-      p.facingYaw = inp.lookYaw;
-    } else {
-      const targetYaw = p.side === 'A' ? 0 : Math.PI;
-      const moveYawOffset = Math.max(-0.35, Math.min(0.35, p.vel.x * 0.06 * (p.side === 'A' ? 1 : -1)));
-      p.facingYaw = targetYaw + moveYawOffset;
-    }
-
-    // Keep staminaTier synchronized after movement/action costs
-    p.staminaTier = getStaminaTier(p.stamina);
-
-    // Resolve Animation State
-    p.animState = this.resolveAnimState(p);
-  }
-
-  private mapShotToDrySwing(req: ShotType): PlayerSimState['swingKind'] {
-    if (req === 'smash') return 'swing_smash';
-    if (req === 'backhand') return 'swing_backhand';
-    if (req === 'drop') return 'swing_drop';
-    if (req === 'net') return 'swing_net';
-    if (req === 'drive') return 'swing_drive';
-    if (req === 'lift') return 'swing_lift';
-    if (req === 'clear') return 'swing_clear';
-    return 'swing_forehand';
-  }
-
-  private resolveAnimState(p: PlayerSimState): CharacterAnimState {
-    if (p.swingTimer > 0) return p.swingKind;
-    if (!p.grounded) return 'jump';
-    if (p.diveTimer > 0) return 'dive';
-    if (p.lungeTimer > 0) return 'lunge';
-    if (p.splitStepTimer > 0) return 'split_step';
-
-    const spd = Math.hypot(p.vel.x, p.vel.z);
-    if (spd < 0.45) return 'idle';
-
-    const forwardSign = p.side === 'A' ? 1 : -1;
-    const fwdVel = p.vel.z * forwardSign;
-    const rightVel = p.vel.x * (p.side === 'A' ? -1 : 1);
-
-    if (Math.abs(fwdVel) >= Math.abs(rightVel) * 0.9) {
-      return fwdVel >= 0 ? 'move_forward' : 'move_back';
-    }
-    return rightVel >= 0 ? 'strafe_right' : 'strafe_left';
+    stepPlayerSimulation(p, inp, dt, frozenOnCourt, {
+      phase: this.phase,
+      format: this.format,
+      score: this.score,
+      shuttlePos: this.shuttle.pos,
+      shuttleActive: this.shuttle.active,
+      shuttleLastHitSide: this.shuttle.lastHitSide,
+    });
   }
 
   private executeServe(server: PlayerSimState, inp: PlayerInputState): void {
@@ -828,10 +818,11 @@ export class BadmintonMatchEngine {
     this.shuttle.lastShotType = plan.resolvedType;
     this.shuttle.lastHitSpeedKmh = plan.speedKmh;
     this.shuttle.clippedNet = false;
+    this.shuttle.netFaulted = false;
 
     server.swingKind = plan.swingKind;
     server.swingDuration = 0.36;
-    server.swingTimer = 0.36;
+    server.swingTimer = 0.36 * 0.72;
     server.swingTarget = contactPos;
 
     this.phase = 'serve_flight';
@@ -848,11 +839,17 @@ export class BadmintonMatchEngine {
 
   private checkPlayerHits(frameInputs: Map<string, PlayerInputState>): void {
     const shuttle = this.shuttle;
-    if (!shuttle.active) return;
+    if (!shuttle.active || !shuttle.inPlay || shuttle.netFaulted) return;
 
     const shuttleSide: TeamSide = shuttle.pos.z < 0 ? 'A' : 'B';
     // Must have crossed net away from hitter (no double hits)
     if (shuttle.lastHitSide === shuttleSide) return;
+
+    for (const p of this.players) {
+      if (this.preWindPlayerIds.has(p.id) && p.swingTimer <= 0) {
+        this.preWindPlayerIds.delete(p.id);
+      }
+    }
 
     // Sort candidates by closeness to shuttle
     const candidates = this.players
@@ -860,7 +857,7 @@ export class BadmintonMatchEngine {
         (p) =>
           p.side === shuttleSide &&
           shuttle.lastHitBy !== p.id &&
-          (p.isAI ? p.swingTimer <= 0 : p.swingTimer <= 0.08)
+          (this.preWindPlayerIds.has(p.id) || (p.isAI ? p.swingTimer <= 0 : p.swingTimer <= 0.08))
       )
       .sort((a, b) => {
         const da = Math.hypot(a.pos.x - shuttle.pos.x, a.pos.z - shuttle.pos.z);
@@ -879,16 +876,16 @@ export class BadmintonMatchEngine {
         continue;
       }
 
+      const isAirborneSmash = !p.grounded && activeShot === 'smash';
       const isNetOrDive = activeShot === 'net' || p.diveTimer > 0;
       const horizDist = Math.hypot(p.pos.x - shuttle.pos.x, p.pos.z - shuttle.pos.z);
       const maxReach = p.isAI
-        ? PLAYER_PARAMS.RACKET_REACH +
+        ? (isAirborneSmash ? PLAYER_PARAMS.STRIKE_REACH - 0.16 : PLAYER_PARAMS.RACKET_REACH - 0.36) +
           (p.diveTimer > 0
             ? PLAYER_PARAMS.DIVE_EXTRA_REACH
             : p.lungeTimer > 0
             ? 0.26
-            : 0) -
-          0.36
+            : 0)
         : isNetOrDive
         ? PLAYER_PARAMS.RACKET_REACH +
           (p.diveTimer > 0
@@ -897,14 +894,47 @@ export class BadmintonMatchEngine {
             ? PLAYER_PARAMS.HUMAN_LUNGE_EXTRA_REACH
             : 0) +
           (p.diveTimer > 0 ? 0.04 : 0.14)
-        : PLAYER_PARAMS.STRIKE_REACH +
+        : (isAirborneSmash ? PLAYER_PARAMS.STRIKE_REACH - 0.14 : PLAYER_PARAMS.STRIKE_REACH) +
           (p.lungeTimer > 0 ? PLAYER_PARAMS.HUMAN_LUNGE_EXTRA_REACH : 0);
-      const minY = p.diveTimer > 0 || p.lungeTimer > 0 ? 0.02 : 0.08;
+      const minY =
+        p.diveTimer > 0 || p.lungeTimer > 0
+          ? 0.02
+          : isAirborneSmash
+          ? 0.78
+          : 0.08;
       const maxY = isNetOrDive
         ? p.pos.y + PLAYER_PARAMS.MAX_HIT_HEIGHT
         : p.grounded
         ? PLAYER_PARAMS.MAX_STANDING_HIT_HEIGHT
         : p.pos.y + PLAYER_PARAMS.MAX_AIRBORNE_HIT_HEIGHT;
+
+      // Pre-arrival backswing windup for human inputs only (AI hits cleanly on arrival so it never whiffs into a double swing)
+      if (
+        !p.isAI &&
+        horizDist > maxReach &&
+        horizDist <= maxReach + 0.55 &&
+        shuttle.pos.y >= minY &&
+        shuttle.pos.y <= maxY + 0.35
+      ) {
+        const { localFwd, localRight } = getShuttleLocalCoords(p.pos, p.facingYaw, shuttle.pos);
+        if (
+          localFwd > -0.25 &&
+          canShotReachShuttleSide(activeShot, localRight, localFwd, shuttle.pos.y, p.lungeTimer > 0, !p.grounded)
+        ) {
+          if (!this.preWindPlayerIds.has(p.id) && p.swingTimer <= 0.04) {
+            const dryKind = mapShotToDrySwing(activeShot);
+            p.swingKind = dryKind;
+            p.swingHand = dryKind === 'swing_backhand' ? 'backhand' : 'forehand';
+            p.swingDuration =
+              dryKind === 'swing_smash' || dryKind === 'swing_backhand' ? 0.44 : 0.34;
+            p.swingTimer = p.swingDuration;
+            p.swingTarget = { ...shuttle.pos };
+            this.preWindPlayerIds.add(p.id);
+          } else if (this.preWindPlayerIds.has(p.id)) {
+            p.swingTarget = { ...shuttle.pos };
+          }
+        }
+      }
 
       if (horizDist <= maxReach && shuttle.pos.y >= minY && shuttle.pos.y <= maxY) {
         // Biomechanical side-reach validation:
@@ -913,10 +943,10 @@ export class BadmintonMatchEngine {
         if (p.diveTimer > 0 && localFwd < -0.45) {
           continue;
         }
-        if (!canShotReachShuttleSide(activeShot, localRight, localFwd, shuttle.pos.y, p.lungeTimer > 0)) {
+        if (!canShotReachShuttleSide(activeShot, localRight, localFwd, shuttle.pos.y, p.lungeTimer > 0, !p.grounded)) {
           // If the human player actively triggered this wrong-side swing, play the visual whiff swing on that side
           if (!p.isAI && inp?.shotRequest && p.swingTimer <= 0.04) {
-            const dryKind = this.mapShotToDrySwing(inp.shotRequest);
+            const dryKind = mapShotToDrySwing(inp.shotRequest);
             p.swingKind = dryKind;
             p.swingHand = dryKind === 'swing_backhand' ? 'backhand' : 'forehand';
             p.swingDuration =
@@ -989,7 +1019,13 @@ export class BadmintonMatchEngine {
         shuttle.lastHitSpeedKmh = plan.speedKmh;
         shuttle.isServeShot = false;
         shuttle.clippedNet = false;
+        shuttle.netFaulted = false;
 
+        const prevWasPreWind = this.preWindPlayerIds.delete(p.id);
+        const prevPreProg =
+          prevWasPreWind && p.swingDuration > 0
+            ? Math.max(0, Math.min(0.32, 1 - p.swingTimer / p.swingDuration))
+            : 0;
         const hitStaminaFx = getStaminaEffects(p.stamina);
         const overchargeRecovMult = plan.chargeZone === 'overcharged' ? 1.12 : 1.0;
         const baseSwingDur =
@@ -1006,10 +1042,14 @@ export class BadmintonMatchEngine {
             : plan.resolvedType === 'drive'
             ? 0.25
             : 0.29;
+        const contactEntryProg = Math.max(
+          prevPreProg,
+          plan.resolvedType === 'drive' || plan.resolvedType === 'net' ? 0.22 : 0.27
+        );
         p.swingKind = plan.swingKind;
         p.swingHand = plan.swingKind === 'swing_backhand' ? 'backhand' : 'forehand';
         p.swingDuration = baseSwingDur * hitStaminaFx.recoveryDelayMult * overchargeRecovMult;
-        p.swingTimer = p.swingDuration;
+        p.swingTimer = p.swingDuration * (1 - contactEntryProg);
         p.swingTarget = contactPos;
 
         this.phase = 'rally';

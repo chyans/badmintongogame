@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { COURT, PLAYER_PARAMS } from '@shared/constants.ts';
 import {
   BadmintonMatchEngine,
+  stepPlayerSimulation,
   type PlayerSlotConfig,
 } from '@shared/matchEngine.ts';
 import { ShuttlePredictionCache } from '@shared/physics.ts';
@@ -18,7 +19,7 @@ import type {
 } from '@shared/types.ts';
 import { ArenaScene } from './ArenaScene.ts';
 import { AudioEngine } from './AudioEngine.ts';
-import { CameraMode, CameraRig } from './CameraRig.ts';
+import { CameraMode, CameraRig, type ShowcaseFocus } from './CameraRig.ts';
 import { CharacterRig } from './CharacterRig.ts';
 import { EffectsRenderer } from './EffectsRenderer.ts';
 import { GraphicsPipeline, type GraphicsQuality } from './GraphicsPipeline.ts';
@@ -81,11 +82,21 @@ export class GameApp {
   private paused = false;
   private onlineMenuOpen = false;
   private showcaseActive = false;
+  private showcaseFaceLight: THREE.PointLight;
   private showcaseDragging = false;
   private showcaseLastPointerX: number | null = null;
   private previewLoadout: CharacterLoadout | null = null;
   private lastOnlineInputSendMs = 0;
   private lastSentCharging: ShotType | null = null;
+  private lastInputRecordMs = 0;
+  private predictedLocalPlayer: PlayerSimState | null = null;
+  private reconcileScratchPlayer: PlayerSimState | null = null;
+  private predErrX = 0;
+  private predErrY = 0;
+  private predErrZ = 0;
+  private prevOnlinePhase: string | null = null;
+  private pendingOnlineInputs: Array<{ seq: number; dt: number; input: PlayerInputState }> = [];
+  private onlineFrameScratchPlayers: PlayerSimState[] = [];
   private matchActive = false;
   private cursorOpen = false;
   private wasPointerLocked = false;
@@ -151,7 +162,7 @@ export class GameApp {
     this.arena = new ArenaScene();
     this.cameraRig = new CameraRig(wInit / hInit);
     this.cameraRig.updateAspect(wInit / hInit);
-    const lowCores = typeof navigator !== 'undefined' && (navigator.hardwareConcurrency || 8) <= 4;
+    const lowCores = typeof navigator !== 'undefined' && (navigator.hardwareConcurrency || 8) <= 6;
     let isSoftwareGpu = false;
     try {
       const gl = this.renderer.getContext();
@@ -176,6 +187,8 @@ export class GameApp {
       }
     );
     this.arena.setGraphicsQuality(this.graphics.quality);
+    this.showcaseFaceLight = new THREE.PointLight('#fff8ee', 0, 4.5, 1.5);
+    this.arena.scene.add(this.showcaseFaceLight);
     this.shuttleRenderer = new ShuttleRenderer(this.arena.scene);
     this.effects = new EffectsRenderer(this.arena.scene);
 
@@ -197,19 +210,18 @@ export class GameApp {
       onJump: () => {
         this.audio.unlock();
         this.queuedJump = true;
+        this.flushOnlineInputImmediate();
       },
       onLunge: () => {
         this.audio.unlock();
         this.queuedLunge = true;
+        this.flushOnlineInputImmediate();
       },
       onDive: () => {
         this.audio.unlock();
         this.cancelActiveCharge();
         this.queuedDive = true;
-      },
-      onSplitStep: () => {
-        this.audio.unlock();
-        this.queuedSplitStep = true;
+        this.flushOnlineInputImmediate();
       },
       onLookDelta: (dx, dy) => {
         this.cameraRig.addLookDelta(dx, dy);
@@ -235,6 +247,12 @@ export class GameApp {
     }
     this.matchActive = false;
     this.paused = false;
+    this.predictedLocalPlayer = null;
+    this.pendingOnlineInputs.length = 0;
+    this.predErrX = 0;
+    this.predErrY = 0;
+    this.predErrZ = 0;
+    this.prevOnlinePhase = null;
     this.replay.reset();
     this.audio.setMatchAmbience(false);
     this.hudCallbacks.onReplayStatus?.(this.replay.getStatus());
@@ -256,8 +274,11 @@ export class GameApp {
           displayName: 'Player 1',
           countryCode: 'INT',
           skinTone: '#e0a984',
-          hairColor: '#18181b',
-          hairStyle: 'short',
+          faceId: 'classic-pro',
+          eyeColor: '#2e1d13',
+          facialHair: 'clean',
+          hairColor: '#17181c',
+          hairStyle: 'quiff',
           jerseyColor: '#1d4ed8',
           shortsColor: '#0f172a',
           shoeColor: '#f8fafc',
@@ -284,8 +305,11 @@ export class GameApp {
           displayName: 'K. Lee',
           countryCode: 'DEN',
           skinTone: '#d49a73',
-          hairColor: '#1c1917',
-          hairStyle: 'short',
+          faceId: 'sharp-striker',
+          eyeColor: '#3e74a3',
+          facialHair: 'stubble',
+          hairColor: '#b88c53',
+          hairStyle: 'quiff',
           jerseyColor: '#dc2626',
           shortsColor: '#18181b',
           shoeColor: '#fde047',
@@ -341,8 +365,11 @@ export class GameApp {
           displayName: 'Partner AI',
           countryCode: playerLoadout.countryCode || 'INT',
           skinTone: '#c68b59',
-          hairColor: '#111827',
-          hairStyle: 'short',
+          faceId: 'youth-phenom',
+          eyeColor: '#2e1d13',
+          facialHair: 'clean',
+          hairColor: '#17181c',
+          hairStyle: 'crop',
           jerseyColor: playerLoadout.jerseyColor,
           shortsColor: playerLoadout.shortsColor,
           shoeColor: '#f8fafc',
@@ -363,9 +390,12 @@ export class GameApp {
         loadout: {
           displayName: `Opponent ${i + 1}`,
           countryCode: i === 0 ? 'DEN' : 'JPN',
-          skinTone: i === 0 ? '#eab896' : '#8d5524',
-          hairColor: '#1f2937',
-          hairStyle: i === 0 ? 'swept' : 'buzz',
+          skinTone: i === 0 ? '#eab896' : '#d4a37d',
+          faceId: i === 0 ? 'sharp-striker' : 'classic-pro',
+          eyeColor: i === 0 ? '#3e74a3' : '#2e1d13',
+          facialHair: i === 0 ? 'stubble' : 'clean',
+          hairColor: i === 0 ? '#b88c53' : '#17181c',
+          hairStyle: i === 0 ? 'quiff' : 'flow-headband',
           jerseyColor: '#dc2626',
           shortsColor: '#18181b',
           shoeColor: '#f8fafc',
@@ -391,6 +421,7 @@ export class GameApp {
     this.lastMouseX = null;
     this.lastMouseY = null;
     this.showcaseActive = false;
+    this.showcaseFaceLight.intensity = 0;
     this.cameraRig.setShowcaseMode(false);
     this.cameraRig.resetForSide('A');
     this.syncRigsFromSnapshot(this.localEngine.getSnapshot());
@@ -414,6 +445,14 @@ export class GameApp {
     this.sendOnlineInput = sendInputFn;
     this.lastOnlineInputSendMs = 0;
     this.lastSentCharging = null;
+    this.lastInputRecordMs = performance.now();
+    this.predictedLocalPlayer = null;
+    this.reconcileScratchPlayer = null;
+    this.pendingOnlineInputs.length = 0;
+    this.predErrX = 0;
+    this.predErrY = 0;
+    this.predErrZ = 0;
+    this.prevOnlinePhase = null;
     this.lastEventId = -1;
     this.soloAccumSec = 0;
     this.prevSoloSnap = null;
@@ -429,12 +468,114 @@ export class GameApp {
     this.lastMouseX = null;
     this.lastMouseY = null;
     this.showcaseActive = false;
+    this.showcaseFaceLight.intensity = 0;
     this.showcaseDragging = false;
     this.cameraRig.setShowcaseMode(false);
     this.refreshMobileControlsVisibility(true);
     this.hudCallbacks.onPauseChange?.(false);
     this.hudCallbacks.onCursorStateChange?.(false, true);
     this.lockCameraCursor();
+  }
+
+  private copyPlayerState(dst: PlayerSimState, src: PlayerSimState): void {
+    dst.id = src.id;
+    dst.name = src.name;
+    dst.side = src.side;
+    dst.slotIndex = src.slotIndex;
+    dst.isAI = src.isAI;
+    dst.difficulty = src.difficulty;
+    dst.loadout = src.loadout;
+    dst.pos.x = src.pos.x;
+    dst.pos.y = src.pos.y;
+    dst.pos.z = src.pos.z;
+    dst.vel.x = src.vel.x;
+    dst.vel.y = src.vel.y;
+    dst.vel.z = src.vel.z;
+    dst.facingYaw = src.facingYaw;
+    dst.stamina = src.stamina;
+    dst.staminaTier = src.staminaTier;
+    dst.staminaRegenDelay = src.staminaRegenDelay;
+    dst.consecutiveSmashes = src.consecutiveSmashes;
+    dst.lastSmashTime = src.lastSmashTime;
+    dst.grounded = src.grounded;
+    dst.chargeActive = src.chargeActive;
+    dst.chargeShotType = src.chargeShotType;
+    dst.chargeHoldTime = src.chargeHoldTime;
+    dst.chargeLevel = src.chargeLevel;
+    dst.chargeZone = src.chargeZone;
+    dst.lastReleaseCharge = src.lastReleaseCharge;
+    dst.lastReleaseZone = src.lastReleaseZone;
+    dst.lastReleaseShotType = src.lastReleaseShotType;
+    dst.lastReleasePerfect = src.lastReleasePerfect;
+    dst.lastReleaseTimer = src.lastReleaseTimer;
+    dst.splitStepTimer = src.splitStepTimer;
+    dst.splitStepBoostTimer = src.splitStepBoostTimer;
+    dst.splitStepCooldown = src.splitStepCooldown;
+    dst.lungeTimer = src.lungeTimer;
+    dst.diveTimer = src.diveTimer;
+    dst.diveCooldown = src.diveCooldown;
+    dst.fatigueTimer = src.fatigueTimer;
+    dst.swingTimer = src.swingTimer;
+    dst.swingDuration = src.swingDuration;
+    dst.swingKind = src.swingKind;
+    dst.swingHand = src.swingHand;
+    dst.swingTarget.x = src.swingTarget.x;
+    dst.swingTarget.y = src.swingTarget.y;
+    dst.swingTarget.z = src.swingTarget.z;
+    dst.bufferedShot = src.bufferedShot;
+    dst.bufferedShotTimer = src.bufferedShotTimer;
+    dst.bufferedAimX = src.bufferedAimX;
+    dst.bufferedAimZ = src.bufferedAimZ;
+    dst.bufferedPitch = src.bufferedPitch;
+    dst.bufferedCharge = src.bufferedCharge;
+    dst.animState = src.animState;
+    dst.animTime = src.animTime;
+    dst.doublesBox = src.doublesBox;
+    dst.ackSeq = src.ackSeq;
+  }
+
+  private clonePlayerState(src: PlayerSimState): PlayerSimState {
+    return {
+      ...src,
+      pos: { ...src.pos },
+      vel: { ...src.vel },
+      swingTarget: { ...src.swingTarget },
+    };
+  }
+
+  private flushOnlineInputImmediate(): void {
+    if (!this.isOnlineMode || !this.matchActive || this.paused || this.onlineMenuOpen) return;
+    const snap = this.latestSnapshot;
+    const basePlayer =
+      this.predictedLocalPlayer ?? snap?.players.find((p) => p.id === this.localPlayerId);
+    if (!snap || !basePlayer) return;
+
+    const nowMs = performance.now();
+    const dtStep = Math.max(0.001, Math.min(0.05, (nowMs - (this.lastInputRecordMs || nowMs)) / 1000));
+    this.lastInputRecordMs = nowMs;
+    this.lastOnlineInputSendMs = nowMs;
+    this.lastSentCharging = this.activeChargeShot;
+    this.lastSentLookYaw = this.cameraRig.yaw;
+    this.lastSentLookPitch = this.cameraRig.pitch;
+
+    const inp = this.buildLocalInput(basePlayer.side, basePlayer.pos);
+    if (this.predictedLocalPlayer) {
+      const frozenOnCourt =
+        snap.phase === 'point_over' || snap.phase === 'interval' || snap.phase === 'match_over';
+      stepPlayerSimulation(this.predictedLocalPlayer, inp, dtStep, frozenOnCourt, {
+        phase: snap.phase,
+        format: snap.format,
+        score: snap.score,
+        shuttlePos: snap.shuttle.pos,
+        shuttleActive: snap.shuttle.active,
+        shuttleLastHitSide: snap.shuttle.lastHitSide,
+      });
+      this.pendingOnlineInputs.push({ seq: inp.seq, dt: dtStep, input: inp });
+      if (this.pendingOnlineInputs.length > 48) {
+        this.pendingOnlineInputs.shift();
+      }
+    }
+    this.sendOnlineInput?.(inp);
   }
 
   public receiveOnlineSnapshot(snapshot: MatchSnapshot): void {
@@ -445,6 +586,84 @@ export class GameApp {
     }
     this.latestSnapshot = snapshot;
     this.onlineSnapBuffer.push(snapshot, performance.now());
+
+    const srvLocal = snapshot.players.find((p) => p.id === this.localPlayerId);
+    const frozenOnCourt =
+      snapshot.phase === 'point_over' ||
+      snapshot.phase === 'interval' ||
+      snapshot.phase === 'match_over';
+    const isPhaseSnap =
+      snapshot.phase !== this.prevOnlinePhase &&
+      (snapshot.phase === 'pre_serve' || frozenOnCourt);
+    this.prevOnlinePhase = snapshot.phase;
+
+    if (srvLocal) {
+      if (!this.predictedLocalPlayer || isPhaseSnap) {
+        this.predictedLocalPlayer = this.clonePlayerState(srvLocal);
+        this.pendingOnlineInputs.length = 0;
+        this.predErrX = 0;
+        this.predErrY = 0;
+        this.predErrZ = 0;
+      } else if (srvLocal.ackSeq !== undefined) {
+        while (
+          this.pendingOnlineInputs.length > 0 &&
+          this.pendingOnlineInputs[0].seq <= srvLocal.ackSeq
+        ) {
+          this.pendingOnlineInputs.shift();
+        }
+        if (!this.reconcileScratchPlayer) {
+          this.reconcileScratchPlayer = this.clonePlayerState(srvLocal);
+        } else {
+          this.copyPlayerState(this.reconcileScratchPlayer, srvLocal);
+        }
+        const ctx = {
+          phase: snapshot.phase,
+          format: snapshot.format,
+          score: snapshot.score,
+          shuttlePos: snapshot.shuttle.pos,
+          shuttleActive: snapshot.shuttle.active,
+          shuttleLastHitSide: snapshot.shuttle.lastHitSide,
+        };
+        for (let i = 0; i < this.pendingOnlineInputs.length; i++) {
+          const entry = this.pendingOnlineInputs[i];
+          stepPlayerSimulation(
+            this.reconcileScratchPlayer,
+            entry.input,
+            entry.dt,
+            frozenOnCourt,
+            ctx
+          );
+        }
+        const dx = this.reconcileScratchPlayer.pos.x - this.predictedLocalPlayer.pos.x;
+        const dy = this.reconcileScratchPlayer.pos.y - this.predictedLocalPlayer.pos.y;
+        const dz = this.reconcileScratchPlayer.pos.z - this.predictedLocalPlayer.pos.z;
+        if (Math.hypot(dx, dz) > 1.35) {
+          this.copyPlayerState(this.predictedLocalPlayer, this.reconcileScratchPlayer);
+          this.predErrX = 0;
+          this.predErrY = 0;
+          this.predErrZ = 0;
+        } else {
+          this.predErrX = dx;
+          this.predErrY = dy;
+          this.predErrZ = dz;
+          this.predictedLocalPlayer.doublesBox = srvLocal.doublesBox;
+          if (Math.abs(this.reconcileScratchPlayer.stamina - this.predictedLocalPlayer.stamina) > 5) {
+            this.predictedLocalPlayer.stamina = this.reconcileScratchPlayer.stamina;
+            this.predictedLocalPlayer.staminaTier = this.reconcileScratchPlayer.staminaTier;
+          }
+          if (srvLocal.swingTimer > this.predictedLocalPlayer.swingTimer + 0.04) {
+            this.predictedLocalPlayer.swingTimer = srvLocal.swingTimer;
+            this.predictedLocalPlayer.swingDuration = srvLocal.swingDuration;
+            this.predictedLocalPlayer.swingKind = srvLocal.swingKind;
+            this.predictedLocalPlayer.swingHand = srvLocal.swingHand;
+            this.predictedLocalPlayer.swingTarget.x = srvLocal.swingTarget.x;
+            this.predictedLocalPlayer.swingTarget.y = srvLocal.swingTarget.y;
+            this.predictedLocalPlayer.swingTarget.z = srvLocal.swingTarget.z;
+          }
+        }
+      }
+    }
+
     this.syncRigsFromSnapshot(snapshot);
     this.handleMatchEvents(snapshot);
   }
@@ -602,9 +821,11 @@ export class GameApp {
     playerPos: { x: number; y: number; z: number }
   ): { x: number; y: number } {
     const cam = this.cameraRig.camera;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
     const rect = this.viewportRect;
-    const w = rect.width || window.innerWidth;
-    const h = rect.height || window.innerHeight;
+    const w = vw > 0 && Math.abs(vw - rect.width) > 2 ? vw : rect.width || vw || 1280;
+    const h = vh > 0 && Math.abs(vh - rect.height) > 2 ? vh : rect.height || vh || 720;
 
     // Extract camera's horizontal right vector so the meter always hugs the screen-right shoulder
     this.meterRightVec.setFromMatrixColumn(cam.matrixWorld, 0);
@@ -625,13 +846,15 @@ export class GameApp {
     let sx = w * 0.58;
     let sy = h * 0.54;
     if (this.meterProjVec.z <= 1) {
-      sx = rect.left + (this.meterProjVec.x * 0.5 + 0.5) * w + 14;
-      sy = rect.top + (-this.meterProjVec.y * 0.5 + 0.5) * h;
+      const originX = w === rect.width ? rect.left : 0;
+      const originY = h === rect.height ? rect.top : 0;
+      sx = originX + (this.meterProjVec.x * 0.5 + 0.5) * w + 14;
+      sy = originY + (-this.meterProjVec.y * 0.5 + 0.5) * h;
     }
 
     return {
-      x: Math.max(24, Math.min(w - 156, sx)),
-      y: Math.max(115, Math.min(h - 135, sy)),
+      x: Math.max(12, Math.min(w - 136, sx)),
+      y: Math.max(115, Math.min(h - 145, sy)),
     };
   }
 
@@ -642,6 +865,7 @@ export class GameApp {
   public startInstantReplay(): boolean {
     if (this.isOnlineMode || !this.matchActive) return false;
     if (!this.replay.start()) return false;
+    this.lastEventId = -1;
     this.openCursor();
     this.hudCallbacks.onReplayStatus?.(this.replay.getStatus());
     return true;
@@ -650,6 +874,7 @@ export class GameApp {
   public stopInstantReplay(): void {
     if (!this.replay.active) return;
     this.replay.stop();
+    this.lastEventId = -1;
     this.hudCallbacks.onReplayStatus?.(this.replay.getStatus());
     if (this.matchActive && !this.paused && !this.isTouchControlsActive()) {
       this.lockCameraCursor();
@@ -671,6 +896,7 @@ export class GameApp {
 
   public setShowcaseMode(enabled: boolean): void {
     this.showcaseActive = enabled && !this.matchActive;
+    this.showcaseFaceLight.intensity = this.showcaseActive ? 1.9 : 0;
     this.cameraRig.setShowcaseMode(this.showcaseActive);
     if (this.showcaseActive && this.localEngine) {
       const p = this.localEngine.players.find((pl) => pl.id === this.localPlayerId);
@@ -682,8 +908,13 @@ export class GameApp {
         p.grounded = true;
         p.pos.y = 0;
         p.animState = 'idle';
+        this.showcaseFaceLight.position.set(p.pos.x + 0.35, 1.72, p.pos.z + 1.35);
       }
     }
+  }
+
+  public setShowcaseFocus(focus: ShowcaseFocus): void {
+    this.cameraRig.setShowcaseFocus(focus);
   }
 
   public triggerMobileShot(shot: ShotType): void {
@@ -776,7 +1007,7 @@ export class GameApp {
         rig = new CharacterRig(this.arena.scene, p.loadout);
         rig.root.position.set(p.pos.x, p.pos.y, p.pos.z);
         rig.root.rotation.y = p.facingYaw;
-        rig.onFootstepSqueak = () => this.audio.playShoeSqueak();
+        rig.onFootstepSqueak = (intensity, courtX) => this.audio.playShoeSqueak(intensity, courtX);
         rig.onJumpTakeoff = (pos) => {
           this.audio.playJumpThud(false);
           this.effects.spawnCourtDust(pos, 0.9);
@@ -791,10 +1022,13 @@ export class GameApp {
           this.arena.triggerCrowdCheer(0.95, 0.85);
           this.effects.spawnCourtDust(pos, 1.5);
         };
-        rig.onSwingWhoosh = (intensity, isSmash) => {
-          if (!isSmash) {
-            this.audio.playSwingWhoosh(intensity);
-          }
+        rig.onLungeStart = (pos) => {
+          this.audio.playShoeSqueak(0.96, pos.x);
+          this.audio.playSwingWhoosh(0.46);
+          this.effects.spawnCourtDust(pos, 1.0);
+        };
+        rig.onSwingWhoosh = (intensity) => {
+          this.audio.playSwingWhoosh(intensity);
         };
         this.rigs.set(p.id, rig);
       }
@@ -874,11 +1108,13 @@ export class GameApp {
       this.activeChargeShot = null;
       this.activeChargeSource = null;
       this.queuedShot = shot;
+      this.flushOnlineInputImmediate();
       return;
     }
     this.activeChargeSource = source;
     this.activeChargeShot = shot;
     this.queuedCancelCharge = false;
+    this.flushOnlineInputImmediate();
   }
 
   private endShotPress(source: string, fallbackShot: ShotType): void {
@@ -888,6 +1124,7 @@ export class GameApp {
     this.activeChargeShot = null;
     if (this.matchActive && !this.paused && this.latestSnapshot?.phase !== 'pre_serve') {
       this.queuedShot = shotToFire;
+      this.flushOnlineInputImmediate();
     }
   }
 
@@ -985,6 +1222,9 @@ export class GameApp {
       const replayFrame = this.replay.step(dt);
       if (replayFrame) {
         snap = replayFrame;
+        if (this.replay.playing && replayFrame.lastEvent?.type === 'hit') {
+          this.handleMatchEvents(replayFrame);
+        }
         this.hudCallbacks.onReplayStatus?.(this.replay.getStatus());
       }
     } else if (!this.isOnlineMode && this.localEngine) {
@@ -1026,7 +1266,13 @@ export class GameApp {
       } else {
         if (this.showcaseActive) {
           const localP = this.localEngine.players.find((p) => p.id === this.localPlayerId);
-          if (localP) localP.animTime += dt;
+          if (localP) {
+            localP.animTime += dt;
+            this.showcaseFaceLight.intensity = 1.9;
+            this.showcaseFaceLight.position.set(localP.pos.x + 0.35, 1.72, localP.pos.z + 1.35);
+          }
+        } else {
+          this.showcaseFaceLight.intensity = 0;
         }
         snap = this.localEngine.getSnapshot();
         this.latestSnapshot = snap;
@@ -1034,7 +1280,7 @@ export class GameApp {
       this.hudCallbacks.onSnapshot?.(snap, this.localPlayerId);
     } else if (this.isOnlineMode && this.latestSnapshot) {
       if (!this.paused) {
-        const localP = this.latestSnapshot.players.find((p) => p.id === this.localPlayerId);
+        const localP = this.predictedLocalPlayer ?? this.latestSnapshot.players.find((p) => p.id === this.localPlayerId);
         if (localP) {
           const hasImmediateAction =
             this.queuedShot !== null ||
@@ -1062,19 +1308,80 @@ export class GameApp {
           const sendInterval =
             isMoving || this.lastSentWasMoving || this.activeChargeShot !== null || lookChanged
               ? 16
-              : 100;
+              : 66;
+
+          const latestSnap = this.latestSnapshot;
+          const frozenOnCourt =
+            latestSnap.phase === 'point_over' ||
+            latestSnap.phase === 'interval' ||
+            latestSnap.phase === 'match_over';
+          const ctx = {
+            phase: latestSnap.phase,
+            format: latestSnap.format,
+            score: latestSnap.score,
+            shuttlePos: latestSnap.shuttle.pos,
+            shuttleActive: latestSnap.shuttle.active,
+            shuttleLastHitSide: latestSnap.shuttle.lastHitSide,
+          };
 
           if (hasImmediateAction || nowMs - this.lastOnlineInputSendMs >= sendInterval) {
+            const dtStep = Math.max(0.001, Math.min(0.05, (nowMs - (this.lastInputRecordMs || nowMs)) / 1000));
+            this.lastInputRecordMs = nowMs;
             this.lastOnlineInputSendMs = nowMs;
             this.lastSentCharging = this.activeChargeShot;
             this.lastSentLookYaw = this.cameraRig.yaw;
             this.lastSentLookPitch = this.cameraRig.pitch;
             this.lastSentWasMoving = isMoving;
-            this.sendOnlineInput?.(this.buildLocalInput(localP.side, localP.pos));
+            const inp = this.buildLocalInput(localP.side, localP.pos);
+            if (this.predictedLocalPlayer) {
+              stepPlayerSimulation(this.predictedLocalPlayer, inp, dtStep, frozenOnCourt, ctx);
+              this.pendingOnlineInputs.push({ seq: inp.seq, dt: dtStep, input: inp });
+              if (this.pendingOnlineInputs.length > 48) {
+                this.pendingOnlineInputs.shift();
+              }
+            }
+            this.sendOnlineInput?.(inp);
+          } else if (this.predictedLocalPlayer) {
+            // Keep 120Hz+ local rendering stepped cleanly between 60Hz network sends
+            const dtStep = Math.max(0.001, Math.min(0.05, (nowMs - (this.lastInputRecordMs || nowMs)) / 1000));
+            if (dtStep >= 0.002) {
+              this.lastInputRecordMs = nowMs;
+              const inp = this.buildLocalInput(localP.side, localP.pos);
+              inp.seq = this.inputSeq; // do not consume extra seq numbers for visual-only sub-ticks
+              stepPlayerSimulation(this.predictedLocalPlayer, inp, dtStep, frozenOnCourt, ctx);
+              if (this.pendingOnlineInputs.length > 0) {
+                this.pendingOnlineInputs[this.pendingOnlineInputs.length - 1].dt += dtStep;
+              }
+            }
+          }
+
+          if (this.predictedLocalPlayer && (this.predErrX !== 0 || this.predErrY !== 0 || this.predErrZ !== 0)) {
+            const corrBlend = Math.min(1, 16 * dt);
+            this.predictedLocalPlayer.pos.x += this.predErrX * corrBlend;
+            this.predictedLocalPlayer.pos.y += this.predErrY * corrBlend;
+            this.predictedLocalPlayer.pos.z += this.predErrZ * corrBlend;
+            this.predErrX *= 1 - corrBlend;
+            this.predErrY *= 1 - corrBlend;
+            this.predErrZ *= 1 - corrBlend;
+            if (Math.abs(this.predErrX) < 0.001) this.predErrX = 0;
+            if (Math.abs(this.predErrY) < 0.001) this.predErrY = 0;
+            if (Math.abs(this.predErrZ) < 0.001) this.predErrZ = 0;
           }
         }
       }
-      snap = this.onlineSnapBuffer.sample(nowMs) ?? this.latestSnapshot;
+      const sampledSnap = this.onlineSnapBuffer.sample(nowMs) ?? this.latestSnapshot;
+      if (sampledSnap && this.predictedLocalPlayer) {
+        this.onlineFrameScratchPlayers.length = 0;
+        for (let i = 0; i < sampledSnap.players.length; i++) {
+          const sp = sampledSnap.players[i];
+          this.onlineFrameScratchPlayers.push(
+            sp.id === this.localPlayerId ? this.predictedLocalPlayer : sp
+          );
+        }
+        snap = { ...sampledSnap, players: this.onlineFrameScratchPlayers };
+      } else {
+        snap = sampledSnap;
+      }
       this.hudCallbacks.onSnapshot?.(snap, this.localPlayerId);
     }
 
@@ -1224,16 +1531,26 @@ export class GameApp {
 
     if (e.code === 'Space') {
       e.preventDefault();
-      if (!e.repeat) this.queuedJump = true;
+      if (!e.repeat) {
+        this.queuedJump = true;
+        this.flushOnlineInputImmediate();
+      }
     } else if (e.code === 'KeyX' || e.code === 'Tab') {
       e.preventDefault();
-      if (!e.repeat) this.queuedSplitStep = true;
+      if (!e.repeat) {
+        this.queuedSplitStep = true;
+        this.flushOnlineInputImmediate();
+      }
     } else if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
-      if (!e.repeat) this.queuedLunge = true;
+      if (!e.repeat) {
+        this.queuedLunge = true;
+        this.flushOnlineInputImmediate();
+      }
     } else if (e.code === 'KeyZ') {
       if (!e.repeat) {
         this.cancelActiveCharge();
         this.queuedDive = true;
+        this.flushOnlineInputImmediate();
       }
     } else if (this.mapKeyCodeToShot(e.code)) {
       if (!e.repeat) {

@@ -2007,9 +2007,10 @@ body,
 
 .swatch-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-  height: 36px;
+  min-height: 30px;
 }
 
 .skin-btn {
@@ -3460,7 +3461,8 @@ body,
 }
 
 .setting-seg.cam-seg {
-  min-width: 340px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .modal-card.wide-result {
@@ -4464,13 +4466,14 @@ body,
   gap: 7px;
   padding: 11px 14px;
   border-radius: 5px;
-  background: rgba(12, 17, 25, 0.86);
+  background: rgba(12, 17, 25, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-left: 3px solid var(--emerald);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
-  max-width: 380px;
+  max-width: 390px;
+  pointer-events: auto;
 }
 
 .menu-overlay.mode-locker .locker-preview-hud {
@@ -8405,8 +8408,33 @@ body,
 
   .scorebug .sb-tour,
   .scorebug .sb-vdiv,
-  .scorebug .sb-foot {
+  .scorebug .sb-sponsor,
+  .scorebug .sb-court-ico,
+  .scorebug .sb-fdiv:first-of-type {
     display: none;
+  }
+
+  .scorebug .sb-foot {
+    padding: 2px 6px;
+    min-height: 18px;
+    gap: 4px;
+    font-size: 9px;
+  }
+
+  .scorebug #hud-service-info {
+    max-width: 92px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .scorebug .sb-foot-right {
+    gap: 5px;
+  }
+
+  .scorebug .sb-clock-ico {
+    width: 9px;
+    height: 9px;
   }
 
   .sb-format,
@@ -8491,50 +8519,69 @@ body,
     height: 4px;
   }
 
-  /* Stamina bar sits cleanly BELOW the compact scoreboard — ZERO overlap! */
+  /* Stamina + live Speed/Shuttle radar sits cleanly BELOW the compact scoreboard — ZERO overlap! */
   .telemetry-bug {
     position: fixed;
     left: max(8px, env(safe-area-inset-left));
-    top: calc(max(8px, env(safe-area-inset-top)) + 106px);
+    top: calc(max(8px, env(safe-area-inset-top)) + 124px);
     bottom: auto;
     width: 196px;
     min-width: 0;
     padding: 5px 8px 6px;
     gap: 4px;
-    background: rgba(17, 21, 28, 0.82);
+    background: rgba(17, 21, 28, 0.84);
   }
 
-  .telemetry-bug .tel-head {
+  .telemetry-bug .tel-metrics {
+    display: flex;
+    gap: 6px;
+    padding-top: 3px;
+    margin-top: 1px;
+  }
+
+  .telemetry-bug .tel-metric {
+    gap: 1px;
+  }
+
+  .telemetry-bug .tm-label {
+    font-size: 7.5px;
+    letter-spacing: 0.06em;
+  }
+
+  .telemetry-bug .tel-metric strong {
+    font-size: 10px;
+  }
+
+  .telemetry-bug .tel-header {
     gap: 4px;
   }
 
-  .telemetry-bug .tel-lbl {
+  .telemetry-bug .tel-label {
     font-size: 9px;
   }
 
   .telemetry-bug .tel-pct {
-    font-size: 14px;
+    font-size: 13px;
   }
 
-  .telemetry-bug .tel-tier {
+  .telemetry-bug .tel-state {
     font-size: 8.5px;
     padding: 1px 5px;
   }
 
-  .telemetry-bug .tel-track {
+  .telemetry-bug .stamina-track {
     height: 4px;
   }
 
-  .telemetry-bug .tel-metrics,
   .serve-keybinds,
   .controls-card,
   .controls-strip {
     display: none !important;
   }
 
-  /* Compact top-right utility buttons */
+  /* Compact top-right utility buttons (Cam + Menu) */
   .hud-actions {
-    gap: 4px;
+    gap: 5px;
   }
 
   .hud-actions-mobile {
@@ -8543,18 +8590,25 @@ body,
 
   .hud-btn {
     height: 30px;
-    padding: 0 7px;
-    font-size: 10px;
+    padding: 0 8px;
+    font-size: 10.5px;
   }
 
-  .hud-menu-btn {
-    padding: 0 10px;
-    font-size: 11px;
+  .hud-menu-btn,
+  .hud-cam-btn {
+    padding: 0 9px;
+    font-size: 10.5px;
   }
 
-  .hud-menu-btn svg {
+  .hud-menu-btn svg,
+  .hud-cam-btn svg {
     width: 13px;
     height: 13px;
+  }
+
+  .hud-cam-btn span,
+  .hud-menu-btn span {
+    display: inline;
   }
 
   .hud-menu-btn span {
@@ -8700,6 +8754,32 @@ body,
   }
 }
 
+/* Narrow Portrait Mobile (< 560px): keep transient callouts & major banners right below Cam/Menu with zero scoreboard overlap */
+@media (max-width: 560px) {
+  .callout {
+    top: calc(max(8px, env(safe-area-inset-top)) + 42px);
+    right: max(8px, env(safe-area-inset-right));
+    left: auto;
+    transform: none;
+    max-width: 146px;
+    font-size: 9.5px;
+    padding: 3px 8px;
+  }
+
+  .major-banner {
+    top: calc(max(8px, env(safe-area-inset-top)) + 44px);
+    right: max(8px, env(safe-area-inset-right));
+    left: auto;
+    transform: none;
+    animation: none;
+    max-width: 148px;
+  }
+
+  .replay-pill {
+    top: calc(max(8px, env(safe-area-inset-top)) + 72px);
+  }
+}
+
 /* Mobile Landscape Ergonomic Tightening (keeps full net & shuttle arc unobstructed!) */
 @media (max-height: 540px) and (pointer: coarse) {
   .scorebug {
@@ -8828,4 +8908,1200 @@ body,
 
 .dp-row strong.bad {
   color: #f87171;
+}
+
+/* =========================================================
+   UNIVERSAL RESPONSIVE SAFETY — ALL RESOLUTIONS & ASPECT RATIOS
+   Guarantees Match-Over Results, Pause, Pre-Match, Skills, Auth &
+   Menus remain 100% readable, interactive, and never clipped on
+   portrait phones, landscape phones, tablets, laptops & 4K.
+   ========================================================= */
+
+/* Safe-centering + true touch scrolling on every fullscreen modal/overlay */
+.modal,
+.prematch-overlay,
+.pause-overlay,
+.pause-confirm-backdrop,
+.skills-overlay,
+.auth-overlay {
+  align-items: flex-start;
+  justify-content: center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(14px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
+.modal-card,
+.prematch-card,
+.pause-shell,
+.pause-confirm-card,
+.skills-shell,
+.auth-shell {
+  margin: auto;
+  max-width: 100%;
+}
+
+.pause-shell .pause-rail,
+.pause-shell .pause-content,
+.skills-shell {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+/* Keep Post-Match Result Card compact enough for 720p laptops & phones without hiding any stat */
+.modal-card.wide-result {
+  width: min(560px, 100%);
+  padding: 20px 24px 20px;
+}
+
+.modal-card.wide-result h2 {
+  font-size: clamp(22px, 3.8vw, 34px);
+  line-height: 1.06;
+  overflow-wrap: anywhere;
+}
+
+.modal-card.wide-result .result-games {
+  flex-wrap: wrap;
+  margin: 10px 0 4px;
+  gap: 6px;
+}
+
+.modal-card.wide-result .result-game-pill {
+  padding: 5px 11px;
+}
+
+.modal-card.wide-result .result-game-pill strong {
+  font-size: 18px;
+}
+
+.modal-card.wide-result .modal-sub {
+  margin: 4px 0 12px;
+}
+
+.modal-card.wide-result .stats-compare.compact-compare {
+  padding: 10px 12px;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.modal-card.wide-result .match-stats.result-stats {
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.modal-card.wide-result .stat-cell {
+  padding: 8px 10px;
+}
+
+.modal-card.wide-result .stat-cell strong {
+  font-size: 20px;
+}
+
+/* Prevent horizontal squeezing inside stats comparison on narrow viewports */
+.sc-header {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+}
+
+.sc-team-a,
+.sc-team-b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-vals,
+.pause-shell .sc-vals {
+  grid-template-columns: minmax(50px, auto) minmax(0, 1fr) minmax(50px, auto);
+  gap: 6px;
+  align-items: center;
+}
+
+.sc-label {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  gap: 5px;
+}
+
+.sc-label em {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Mobile Portrait & Narrow Windows (<= 640px wide) */
+@media (max-width: 640px) {
+  .modal {
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+
+  .modal-card,
+  .modal-card.wide-result {
+    width: 100%;
+    padding: 14px 12px 13px;
+  }
+
+  .modal-tag {
+    font-size: 10.5px;
+    letter-spacing: 0.13em;
+    margin-bottom: 2px;
+  }
+
+  .modal-card.wide-result h2 {
+    font-size: clamp(21px, 6vw, 27px);
+  }
+
+  .modal-card.wide-result .result-games {
+    margin: 7px 0 3px;
+    gap: 5px;
+  }
+
+  .modal-card.wide-result .result-game-pill {
+    padding: 4px 9px;
+  }
+
+  .modal-card.wide-result .result-game-pill span {
+    font-size: 9px;
+  }
+
+  .modal-card.wide-result .result-game-pill strong {
+    font-size: 16px;
+  }
+
+  .modal-card.wide-result .modal-sub {
+    font-size: 12px;
+    margin: 2px 0 9px;
+  }
+
+  .modal-card.wide-result .stats-compare.compact-compare {
+    padding: 8px 9px;
+    gap: 5px;
+    margin-bottom: 9px;
+  }
+
+  .sc-header {
+    font-size: 11.5px;
+    padding-bottom: 5px;
+  }
+
+  .sc-mid {
+    font-size: 9.5px;
+  }
+
+  .sc-row {
+    gap: 3px;
+  }
+
+  .sc-vals,
+  .pause-shell .sc-vals {
+    grid-template-columns: minmax(44px, auto) minmax(0, 1fr) minmax(44px, auto);
+    gap: 5px;
+    margin-bottom: 2px;
+  }
+
+  .sc-val-a,
+  .sc-val-b,
+  .pause-shell .sc-val-a,
+  .pause-shell .sc-val-b {
+    font-size: 13.5px;
+  }
+
+  .sc-label,
+  .pause-shell .sc-label {
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+    gap: 4px;
+  }
+
+  .sc-label svg,
+  .pause-shell .sc-label svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  .modal-card.wide-result .match-stats.result-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .modal-card.wide-result .stat-cell {
+    padding: 6px 8px;
+  }
+
+  .modal-card.wide-result .stat-label {
+    font-size: 9.5px;
+  }
+
+  .modal-card.wide-result .stat-cell strong {
+    font-size: 16.5px;
+  }
+
+  .modal-btns {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .modal-btns button {
+    flex: 1 1 120px;
+    min-height: 38px;
+  }
+
+  /* Pause Screen compact portrait navigation grid */
+  .pause-shell {
+    max-height: none;
+  }
+
+  .pause-shell .pause-rail {
+    padding: 12px 12px 10px;
+  }
+
+  .pause-top-logo {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+
+  .pause-shell .pause-brand {
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+  }
+
+  .pause-shell .pause-brand h2 {
+    font-size: 24px;
+  }
+
+  .pause-shell .pause-nav-list,
+  .pause-shell .pause-danger-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .pause-shell .pause-item {
+    height: 34px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+
+  .pause-shell .pause-item.primary {
+    grid-column: 1 / -1;
+  }
+
+  .pause-shell .pause-danger-group {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .pause-shell .pause-content {
+    padding: 14px 12px 16px;
+    max-height: none;
+  }
+
+  .pause-shuttle-watermark {
+    display: none;
+  }
+
+  .pause-shell .pane-head h3 {
+    font-size: 26px;
+  }
+
+  .pause-shell .sc-matchup-banner {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .pause-shell .sc-slash {
+    height: 36px;
+    width: 4px;
+  }
+
+  .pause-shell .sc-portrait {
+    width: 40px;
+    height: 40px;
+  }
+
+  .pause-shell .sc-p-name {
+    font-size: 14px;
+    max-width: 90px;
+  }
+
+  .pause-shell .sc-vs-badge {
+    padding: 3px 7px;
+  }
+
+  .pause-shell .sc-vs-badge span {
+    font-size: 12px;
+  }
+
+  /* Skills & Auth compact portrait */
+  .skills-shell {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+
+  .skills-head {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .skills-head h2 {
+    font-size: 20px;
+  }
+
+  .auth-shell {
+    padding: 16px;
+  }
+
+  .teams-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Landscape Mobile & Short Viewports (any width >= 540px, height <= 600px, e.g. 667x375, 844x390, 932x430) */
+@media (max-height: 600px) and (min-width: 540px) {
+  .modal {
+    padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+
+  /* 2-Column Landscape Match Result Grid: everything fits simultaneously without cutting or losing stats! */
+  .modal-card.wide-result {
+    width: min(760px, 100%);
+    padding: 12px 16px;
+    display: grid;
+    grid-template-columns: minmax(220px, 0.92fr) minmax(260px, 1.08fr);
+    grid-template-rows: auto auto auto auto auto 1fr;
+    column-gap: 16px;
+    row-gap: 2px;
+    align-items: start;
+    text-align: left;
+  }
+
+  .modal-card.wide-result #match-over-kicker {
+    grid-column: 1;
+    grid-row: 1;
+    font-size: 10px;
+    margin-bottom: 1px;
+  }
+
+  .modal-card.wide-result #match-over-title {
+    grid-column: 1;
+    grid-row: 2;
+    font-size: clamp(20px, 3.4vh, 26px);
+    line-height: 1.04;
+  }
+
+  .modal-card.wide-result #match-over-games {
+    grid-column: 1;
+    grid-row: 3;
+    justify-content: flex-start;
+    margin: 5px 0 2px;
+    gap: 5px;
+  }
+
+  .modal-card.wide-result .result-game-pill {
+    padding: 3px 8px;
+  }
+
+  .modal-card.wide-result .result-game-pill span {
+    font-size: 8.5px;
+  }
+
+  .modal-card.wide-result .result-game-pill strong {
+    font-size: 15px;
+  }
+
+  .modal-card.wide-result #match-over-score {
+    grid-column: 1;
+    grid-row: 4;
+    font-size: 11.5px;
+    margin: 2px 0 7px;
+  }
+
+  .modal-card.wide-result .match-stats.result-stats {
+    grid-column: 1;
+    grid-row: 5;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+
+  .modal-card.wide-result .stat-cell {
+    padding: 5px 8px;
+    text-align: center;
+  }
+
+  .modal-card.wide-result .stat-label {
+    font-size: 9px;
+  }
+
+  .modal-card.wide-result .stat-cell strong {
+    font-size: 15px;
+  }
+
+  .modal-card.wide-result .modal-btns {
+    grid-column: 1;
+    grid-row: 6;
+    justify-content: flex-start;
+    align-self: end;
+    gap: 8px;
+  }
+
+  .modal-card.wide-result .modal-btns button {
+    flex: 1 1 auto;
+    height: 34px;
+    font-size: 12px;
+  }
+
+  .modal-card.wide-result #result-stats-compare {
+    grid-column: 2;
+    grid-row: 1 / 7;
+    margin-bottom: 0;
+    padding: 8px 10px;
+    gap: 4px;
+    align-self: stretch;
+    justify-content: space-between;
+  }
+
+  .modal-card.wide-result .sc-header {
+    font-size: 11px;
+    padding-bottom: 4px;
+  }
+
+  .modal-card.wide-result .sc-row {
+    gap: 2px;
+  }
+
+  .modal-card.wide-result .sc-vals {
+    grid-template-columns: minmax(44px, auto) minmax(0, 1fr) minmax(44px, auto);
+    gap: 4px;
+  }
+
+  .modal-card.wide-result .sc-val-a,
+  .modal-card.wide-result .sc-val-b {
+    font-size: 13px;
+  }
+
+  .modal-card.wide-result .sc-label {
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+  }
+
+  .modal-card.wide-result .sc-label svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  /* Landscape Pre-Match Card */
+  .prematch-card {
+    width: min(640px, 100%);
+  }
+
+  .prematch-card .pm-top {
+    padding: 6px 14px;
+    font-size: 11.5px;
+  }
+
+  .prematch-card .pm-matchup {
+    grid-template-columns: 1fr auto 1fr;
+    padding: 14px 18px;
+    gap: 12px;
+    text-align: left;
+  }
+
+  .prematch-card .pm-side.side-b {
+    text-align: right;
+  }
+
+  .prematch-card .pm-side strong {
+    font-size: clamp(18px, 3vw, 25px);
+  }
+
+  .prematch-card .pm-footer {
+    padding: 7px 14px;
+    flex-direction: row;
+  }
+
+  /* Landscape Pause Screen: compact 215px sidebar + independently scrollable right pane */
+  .pause-shell {
+    grid-template-columns: 215px minmax(0, 1fr);
+    gap: 12px;
+    height: calc(100vh - 20px);
+    height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 20px);
+    overflow: hidden;
+  }
+
+  .pause-shell .pause-rail {
+    height: 100%;
+    min-height: 0;
+    padding: 10px 10px;
+    overflow-y: auto;
+  }
+
+  .pause-top-logo {
+    padding-bottom: 7px;
+    margin-bottom: 7px;
+  }
+
+  .pause-shell .pause-brand {
+    margin-bottom: 8px;
+    padding-bottom: 7px;
+  }
+
+  .pause-shell .pause-brand h2 {
+    font-size: 20px;
+  }
+
+  .pause-shell .pause-nav-list,
+  .pause-shell .pause-danger-group {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .pause-shell .pause-item {
+    height: auto;
+    min-height: 30px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    line-height: 1.15;
+  }
+
+  .pause-shell .pause-item .pi-left {
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .pause-shell .pause-item .pi-left span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pause-shell .pause-item kbd,
+  .pause-shell .pause-item .pi-key {
+    display: none;
+  }
+
+  .pause-shell .pause-content {
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    padding: 12px 16px;
+    overflow-y: auto;
+  }
+
+  .pause-shell .pane-head {
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+  }
+
+  .pause-shell .pane-head h3 {
+    font-size: 24px;
+  }
+
+  /* Landscape Skills & Auth */
+  .skills-shell {
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+
+  .skills-head {
+    padding: 10px 16px;
+  }
+
+  .skills-head h2 {
+    font-size: 20px;
+  }
+
+  .auth-shell {
+    padding: 14px 18px;
+  }
+
+  /* Landscape Main Menu even on wide 861-960px phones */
+  .menu-topbar {
+    height: auto;
+    min-height: 46px;
+    padding: 6px 14px;
+  }
+
+  .menu-stage {
+    padding: 8px 16px 12px;
+    gap: 14px;
+    overflow-y: auto;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .menu-rail {
+    max-height: 100%;
+    padding: 12px 14px;
+  }
+}
+
+/* Prevent horizontal grid blowout in Clubhouse / Party / Menu on all narrow portrait screens */
+.menu-stage > *,
+.menu-rail,
+.rail-scroll,
+.tab-panel,
+.block-row,
+.block,
+.country-select-wrap,
+.text-input,
+select.text-input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 860px) {
+  .menu-stage,
+  .menu-overlay.mode-locker .menu-stage {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-x: hidden;
+  }
+
+  .menu-rail {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .locker-account-card {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .lac-info {
+    flex: 1 1 170px;
+    min-width: 0;
+  }
+
+  .lac-sub {
+    white-space: normal;
+  }
+
+  .chip-btn {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-height: 600px) and (min-width: 540px) {
+  .menu-overlay.mode-locker .menu-stage {
+    grid-template-columns: minmax(170px, 0.42fr) minmax(0, 1fr);
+    padding-top: 8px;
+  }
+
+  .menu-overlay.mode-locker .menu-hero {
+    display: flex;
+    position: relative;
+    top: auto;
+    left: auto;
+    right: auto;
+    height: auto;
+    justify-content: flex-end;
+    align-items: flex-start;
+  }
+}
+
+/* Ultra-narrow phones (<= 380px): keep every stat label in full with zero ellipsis */
+@media (max-width: 380px) {
+  .modal-card.wide-result .sc-vals,
+  .pause-shell .sc-vals {
+    grid-template-columns: minmax(34px, auto) minmax(0, 1fr) minmax(34px, auto);
+    gap: 3px;
+  }
+
+  .modal-card.wide-result .sc-label,
+  .pause-shell .sc-label {
+    font-size: 9px;
+    letter-spacing: 0.02em;
+    gap: 3px;
+  }
+
+  .modal-card.wide-result .sc-label svg,
+  .pause-shell .sc-label svg {
+    display: none;
+  }
+}
+
+/* =========================================================
+   CLUBHOUSE AAA PRO KIT, COURT SHOES & RACKET SHOWCASE DESIGN
+   ========================================================= */
+.field-sub-tag {
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #6b788b;
+  text-transform: uppercase;
+}
+
+.kit-grid,
+.shoe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kit-card,
+.shoe-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px 9px;
+  background: #10151f;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 4px;
+  color: #f2f4f7;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.kit-card:hover,
+.shoe-card:hover {
+  background: #161d2b;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.kit-card.active,
+.shoe-card.active {
+  background: rgba(0, 185, 138, 0.10);
+  border-color: rgba(0, 185, 138, 0.68);
+  box-shadow: inset 2.5px 0 0 var(--hud-accent);
+}
+
+.kit-thumb-svg,
+.shoe-thumb-svg {
+  flex-shrink: 0;
+  padding: 3px;
+  background: #0a0d14;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 3px;
+}
+
+.kit-thumb-svg {
+  width: 36px;
+  height: 34px;
+}
+
+.shoe-thumb-svg {
+  width: 44px;
+  height: 30px;
+}
+
+.kit-copy,
+.shoe-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.kit-copy strong,
+.shoe-copy strong {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kit-copy span,
+.shoe-copy span {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 500;
+  color: #8b97ad;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kit-accent-pip {
+  width: 4px;
+  height: 20px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+.shoe-swatch-pill {
+  width: 11px;
+  height: 20px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  flex-shrink: 0;
+}
+
+/* Pro Racket Spec Cards */
+#panel-locker .racket-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+#panel-locker .racket-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px 10px;
+  background: #10151f;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 4px;
+}
+
+#panel-locker .racket-card:hover {
+  background: #161d2b;
+  border-color: rgba(255, 255, 255, 0.22);
+  transform: none;
+}
+
+#panel-locker .racket-card.active {
+  background: rgba(0, 185, 138, 0.10);
+  border-color: rgba(0, 185, 138, 0.68);
+  box-shadow: inset 2.5px 0 0 var(--hud-accent);
+}
+
+.rk-head-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.racket-thumb-svg {
+  width: 28px;
+  height: 36px;
+  flex-shrink: 0;
+  padding: 2px;
+  background: #0a0d14;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 3px;
+}
+
+.rk-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rk-brand {
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--hud-accent);
+}
+
+#panel-locker .rk-meta strong {
+  font-size: 12.5px;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rk-nums {
+  font-size: 9.5px;
+  color: #7c899e;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rk-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rk-bar {
+  display: grid;
+  grid-template-columns: 28px 1fr 24px;
+  align-items: center;
+  gap: 6px;
+}
+
+.rk-bar em {
+  font-style: normal;
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #8b97ad;
+}
+
+.rk-bar span {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: right;
+  color: #cbd5e1;
+}
+
+.rk-bar i {
+  display: block;
+  height: 3.5px;
+  background: #1b2332;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.rk-bar b {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+
+/* 3D Showcase Camera Focus Toggle Pills (Full / Kit / Shoes) */
+.lph-focus-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lph-focus-btn {
+  flex: 1;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 21, 31, 0.85);
+  color: #9aa6b8;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.lph-focus-btn:hover {
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.lph-focus-btn.active {
+  background: rgba(0, 185, 138, 0.18);
+  border-color: var(--hud-accent);
+  color: #ffffff;
+}
+
+@media (max-width: 520px) {
+  #panel-locker .racket-list {
+    grid-template-columns: 1fr;
+  }
+
+  .kit-thumb-svg {
+    width: 32px;
+    height: 30px;
+  }
+
+  .shoe-thumb-svg {
+    width: 40px;
+    height: 28px;
+  }
+
+  .lph-focus-btn {
+    padding: 0 5px;
+    font-size: 9.5px;
+  }
+}
+
+/* Keep Desktop Clubhouse preview HUD & rail bounded strictly within viewport height (720p+) */
+@media (min-width: 861px) and (min-height: 601px) {
+  .menu-overlay .menu-stage {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .menu-overlay .menu-hero {
+    min-height: 0;
+    height: 100%;
+  }
+
+  .menu-overlay .menu-rail {
+    max-height: 100%;
+    overflow: hidden;
+  }
+}
+
+/* Mobile Portrait Clubhouse: ultra-compact bottom cam bar leaving full 3D athlete + shoes clear */
+@media (max-width: 860px) and (min-height: 601px) {
+  .menu-overlay.mode-locker .menu-stage {
+    padding-top: 214px;
+  }
+
+  .menu-overlay.mode-locker .menu-hero {
+    top: 122px;
+    height: 196px;
+    justify-content: flex-end;
+    align-items: stretch;
+  }
+
+  .menu-overlay.mode-locker .locker-preview-hud {
+    max-width: 100%;
+    width: 100%;
+    padding: 5px 8px;
+    gap: 4px;
+    background: rgba(10, 14, 22, 0.72);
+  }
+
+  .menu-overlay.mode-locker .lph-top,
+  .menu-overlay.mode-locker .lph-specs {
+    display: none;
+  }
+
+  .menu-overlay.mode-locker .lph-focus-row {
+    border-top: none;
+    padding-top: 0;
+    gap: 5px;
+  }
+}
+
+@media (max-width: 480px) {
+  .kit-card,
+  .shoe-card {
+    gap: 6px;
+    padding: 6px 7px;
+  }
+
+  .kit-accent-pip,
+  .shoe-swatch-pill {
+    display: none;
+  }
+
+  .kit-thumb-svg {
+    width: 28px;
+    height: 28px;
+    padding: 2px;
+  }
+
+  .shoe-thumb-svg {
+    width: 34px;
+    height: 24px;
+    padding: 2px;
+  }
+
+  .kit-copy strong,
+  .shoe-copy strong {
+    font-size: 11px;
+  }
+
+  .kit-copy span,
+  .shoe-copy span {
+    font-size: 9.5px;
+  }
+}
+
+.appear-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.appear-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  background: #10151f;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 4px;
+  color: #f2f4f7;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.appear-card:hover {
+  background: #161d2b;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.appear-card.active {
+  background: rgba(0, 185, 138, 0.10);
+  border-color: rgba(0, 185, 138, 0.68);
+  box-shadow: inset 2.5px 0 0 var(--hud-accent);
+}
+
+.appear-card strong {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.appear-card span {
+  font-family: var(--font-ui);
+  font-size: 9.5px;
+  font-weight: 500;
+  color: #8b97ad;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.compact-seg .seg {
+  padding: 6px 4px;
+  font-size: 10.5px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 480px) {
+  .appear-card {
+    padding: 6px 7px;
+  }
+
+  .appear-card strong {
+    font-size: 11px;
+  }
+
+  .compact-seg .seg {
+    padding: 5px 2px;
+    font-size: 9.5px;
+  }
 }

@@ -25,6 +25,7 @@ export interface ArticulatedHuman {
   forearmLPivot: THREE.Group;
   armRPivot: THREE.Group;
   forearmRPivot: THREE.Group;
+  isGlbRig?: boolean;
 }
 
 export interface LineJudgeAgent {
@@ -407,17 +408,25 @@ export class OfficialsController {
         u.headPivot.rotation.z += (pitch - u.headPivot.rotation.z) * Math.min(1, dt * 5);
       }
 
+      const restArmZ = u.isGlbRig ? 0.14 : 0.34;
+      const restForeZ = u.isGlbRig ? 0.56 : 1.08;
+      u.armLPivot.rotation.set(0.06, -0.08, restArmZ);
+      u.forearmLPivot.rotation.set(-0.08, 0, restForeZ);
+      u.forearmRPivot.rotation.set(0.08, 0, restForeZ);
+
       if (this.umpireNodTimer > 0) {
         this.umpireNodTimer = Math.max(0, this.umpireNodTimer - dt);
         const tap = Math.sin(this.umpireNodTimer * 12) * 0.12;
-        u.armRPivot.rotation.z = 0.36 + tap;
+        u.armRPivot.rotation.z = restArmZ + 0.04 + tap;
       } else {
-        u.armRPivot.rotation.z += (0.34 - u.armRPivot.rotation.z) * Math.min(1, dt * 6);
+        u.armRPivot.rotation.z += (restArmZ - u.armRPivot.rotation.z) * Math.min(1, dt * 6);
       }
     }
 
     for (const j of this.lineJudges) {
       const r = j.rig;
+      const restArmZ = r.isGlbRig ? 0.16 : 0.32;
+      const restForeZ = r.isGlbRig ? 0.54 : 1.08;
       const breath = Math.sin(this.time * 1.6 + j.phase) * 0.018;
 
       if (j.signalTimer > 0) {
@@ -442,24 +451,24 @@ export class OfficialsController {
       const b = j.blend;
       if (j.signalType === 'out' && b > 0.005) {
         r.torsoPivot.rotation.z = (-0.08 * (1 - b)) + breath;
-        r.armLPivot.rotation.set(0.08 * (1 - b) - 1.48 * b, -0.14 * (1 - b), 0.32 * (1 - b) + 0.12 * b);
-        r.forearmLPivot.rotation.set(-0.08 * (1 - b), 0, 1.08 * (1 - b) + 0.08 * b);
-        r.armRPivot.rotation.set(-0.08 * (1 - b) + 1.48 * b, 0.14 * (1 - b), 0.32 * (1 - b) + 0.12 * b);
-        r.forearmRPivot.rotation.set(0.08 * (1 - b), 0, 1.08 * (1 - b) + 0.08 * b);
+        r.armLPivot.rotation.set(0.08 * (1 - b) - 1.48 * b, -0.14 * (1 - b), restArmZ * (1 - b) + 0.12 * b);
+        r.forearmLPivot.rotation.set(-0.08 * (1 - b), 0, restForeZ * (1 - b) + 0.08 * b);
+        r.armRPivot.rotation.set(-0.08 * (1 - b) + 1.48 * b, 0.14 * (1 - b), restArmZ * (1 - b) + 0.12 * b);
+        r.forearmRPivot.rotation.set(0.08 * (1 - b), 0, restForeZ * (1 - b) + 0.08 * b);
         const umpireAngle = Math.atan2(-j.pos.z, -4.35 - j.pos.x) - j.baseYaw;
         r.headPivot.rotation.y += (Math.max(-0.6, Math.min(0.6, umpireAngle)) - r.headPivot.rotation.y) * dt * 6;
       } else if (j.signalType === 'in' && b > 0.005) {
         r.torsoPivot.rotation.z = -0.12 * b + breath;
-        r.armRPivot.rotation.set(0, 0.08, 0.32 * (1 - b) + 0.78 * b);
-        r.forearmRPivot.rotation.set(0, 0, 1.08 * (1 - b) + 0.12 * b);
-        r.armLPivot.rotation.set(0.08, -0.14, 0.32);
-        r.forearmLPivot.rotation.set(-0.08, 0, 1.08);
+        r.armRPivot.rotation.set(0, 0.08, restArmZ * (1 - b) + 0.78 * b);
+        r.forearmRPivot.rotation.set(0, 0, restForeZ * (1 - b) + 0.12 * b);
+        r.armLPivot.rotation.set(0.08, -0.14, restArmZ);
+        r.forearmLPivot.rotation.set(-0.08, 0, restForeZ);
       } else {
         r.torsoPivot.rotation.z = -0.08 + breath;
-        r.armLPivot.rotation.set(0.08, -0.14, 0.32);
-        r.forearmLPivot.rotation.set(-0.08, 0, 1.08);
-        r.armRPivot.rotation.set(-0.08, 0.14, 0.32);
-        r.forearmRPivot.rotation.set(0.08, 0, 1.08);
+        r.armLPivot.rotation.set(0.08, -0.14, restArmZ);
+        r.forearmLPivot.rotation.set(-0.08, 0, restForeZ);
+        r.armRPivot.rotation.set(-0.08, 0.14, restArmZ);
+        r.forearmRPivot.rotation.set(0.08, 0, restForeZ);
       }
     }
 
@@ -552,11 +561,11 @@ export class SpectatorCrowdSystem {
       parts.push(pelv);
       for (const side of [-1, 1]) {
         const lx = -side * 0.088;
-        const th = new THREE.CylinderGeometry(0.062, 0.052, 0.29, 5);
+        const th = new THREE.CylinderGeometry(0.062, 0.052, 0.29, 4);
         th.rotateX(Math.PI / 2);
         th.translate(lx, 0.125, 0.16);
         parts.push(th);
-        const cf = new THREE.CylinderGeometry(0.048, 0.038, 0.30, 5);
+        const cf = new THREE.CylinderGeometry(0.048, 0.038, 0.30, 4);
         cf.rotateX(0.05);
         cf.translate(lx, -0.02, 0.275);
         parts.push(cf);
@@ -579,10 +588,10 @@ export class SpectatorCrowdSystem {
 
     // Merged torso + chest into 1 single low-poly geometry (halves torso draw calls & matrices!)
     const buildMergedTorsoGeo = (): THREE.BufferGeometry => {
-      const lower = new THREE.CylinderGeometry(0.145, 0.125, 0.26, 6);
+      const lower = new THREE.CylinderGeometry(0.145, 0.125, 0.26, 5);
       lower.scale(1.0, 1.0, 0.78);
       lower.translate(0, -0.08, 0);
-      const upper = new THREE.CylinderGeometry(0.165, 0.142, 0.22, 6);
+      const upper = new THREE.CylinderGeometry(0.165, 0.142, 0.22, 5);
       upper.scale(1.06, 1.0, 0.80);
       upper.translate(0, 0.09, 0);
       const merged = mergeGeometries([lower, upper], false)!;
@@ -679,15 +688,15 @@ export class SpectatorCrowdSystem {
     shoesInst.matrixAutoUpdate = false;
 
     const torsoGeo = buildMergedTorsoGeo();
-    const collarGeo = new THREE.CylinderGeometry(0.078, 0.10, 0.055, 6);
-    const neckGeo = new THREE.CylinderGeometry(0.042, 0.046, 0.075, 5);
-    const headGeo = new THREE.SphereGeometry(0.098, 7, 5);
-    const hairShortGeo = new THREE.SphereGeometry(0.104, 7, 4, 0, Math.PI * 2, 0, Math.PI * 0.56);
-    const hairLongGeo = new THREE.CylinderGeometry(0.104, 0.118, 0.18, 6, 1, false, 0, Math.PI * 1.45);
-    const hairBunGeo = new THREE.SphereGeometry(0.05, 6, 5);
+    const collarGeo = new THREE.CylinderGeometry(0.078, 0.10, 0.055, 5);
+    const neckGeo = new THREE.CylinderGeometry(0.042, 0.046, 0.075, 4);
+    const headGeo = new THREE.SphereGeometry(0.098, 6, 4);
+    const hairShortGeo = new THREE.SphereGeometry(0.104, 6, 3, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const hairLongGeo = new THREE.CylinderGeometry(0.104, 0.118, 0.18, 5, 1, false, 0, Math.PI * 1.45);
+    const hairBunGeo = new THREE.SphereGeometry(0.05, 5, 4);
     const capBrimGeo = new THREE.BoxGeometry(0.135, 0.018, 0.115);
-    const armGeo = new THREE.CylinderGeometry(0.039, 0.034, 0.21, 5);
-    const forearmGeo = new THREE.CylinderGeometry(0.033, 0.026, 0.20, 5);
+    const armGeo = new THREE.CylinderGeometry(0.039, 0.034, 0.21, 4);
+    const forearmGeo = new THREE.CylinderGeometry(0.033, 0.026, 0.20, 4);
 
     this.torsoInst = new THREE.InstancedMesh(torsoGeo, clothMat, n);
     this.collarInst = new THREE.InstancedMesh(collarGeo, clothMat, Math.max(1, lowerCount));
@@ -840,14 +849,16 @@ export class SpectatorCrowdSystem {
     this.lowLodAcc += dt;
     this.highLodAcc += dt;
 
+    const highInterval = cheeringNow ? 0.04 : 0.075;
+    const lowInterval = cheeringNow ? 0.16 : 0.30;
     let updated = false;
-    if (this.highLodAcc >= 0.036) {
+    if (this.highLodAcc >= highInterval) {
       this.highLodAcc = 0;
       this.lowerOddBatch = !this.lowerOddBatch;
       this.updateIndices(this.lowerFans, shuttlePos, updateArms, this.lowerOddBatch, cheeringNow);
       updated = true;
     }
-    if (this.lowLodAcc >= 0.14) {
+    if (this.lowLodAcc >= lowInterval) {
       this.lowLodAcc = 0;
       this.updateIndices(this.upperFans, shuttlePos, false, true, true);
       updated = true;

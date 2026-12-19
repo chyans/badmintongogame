@@ -265,7 +265,8 @@ export function canShotReachShuttleSide(
   localRight: number,
   localFwd: number,
   shuttleY: number,
-  isLunging = false
+  isLunging = false,
+  isAirborne = false
 ): boolean {
   if (shotType === 'net') {
     return true;
@@ -280,6 +281,12 @@ export function canShotReachShuttleSide(
     return localRight >= (isLunging ? -0.52 : -0.15) && localFwd >= minFwd;
   }
   if (shotType === 'smash') {
+    if (isAirborne) {
+      // Pro jump smash requires positioning behind the shuttle so contact stays cleanly in front of shoulder
+      const minAirRight = shuttleY >= 2.15 ? -0.68 : -0.45;
+      const minAirFwd = shuttleY >= 2.30 ? -0.28 : -0.14;
+      return localRight >= minAirRight && localFwd >= minAirFwd;
+    }
     // High round-the-head overhead reaches further left than mid/low swings, but not way behind head
     const minRight = shuttleY >= 1.95 ? -0.78 : isLunging ? -0.85 : -0.56;
     return localRight >= minRight && localFwd >= (isLunging ? -1.05 : -0.78);
@@ -462,14 +469,40 @@ export function computeShotPlan(
       };
     }
 
-    // Smashes reward optimal timing + stamina; overcharging adds slight power at the cost of precision & stamina
-    // High balls near the net execute true pro badminton steep near-court kills at full smash velocity!
-    const isJumpSmash = !player.grounded || contactPos.y >= 2.25;
+    // Authentic BWF Jump Smash vs Standing Smash vs Late/Low Mistiming:
+    //  - True Jump Smash requires peak airborne elevation (!grounded, pos.y >= 0.24, shuttle >= 2.18,
+    //    not plummeting late on landing) and rewards with higher terminal speed, tighter tape skim & steeper kill angle.
+    //  - Late/Low Jump Smash (falling fast vel.y < -2.25 or shuttle already dropped < 1.98m) cannot scoop safely
+    //    over the net: its downward whip drives into the net or sprays long out of bounds!
+    const isAirborne = !player.grounded;
     const netDist = Math.max(0.45, Math.abs(contactPos.z));
-    const netClearMargin = netDist < 2.4 ? 0.07 : netDist < 3.2 ? 0.10 : 0.13;
-    const netClearY = netHeightAtX((contactPos.x + targetX) * 0.5) + netClearMargin;
+    const netTop = netHeightAtX((contactPos.x + targetX) * 0.5);
+
+    const isLateJumpSmash =
+      isAirborne &&
+      ((player.vel.y < -3.65 && player.pos.y < 0.36) ||
+        contactPos.y < (netDist < 2.2 ? 1.74 : 1.92) ||
+        (player.pos.y < 0.20 && player.vel.y < -0.4 && contactPos.y < 2.12));
+    const isGoodJumpSmash =
+      isAirborne &&
+      !isLateJumpSmash &&
+      contactPos.y >= 2.16 &&
+      (player.pos.y >= 0.22 || (player.vel.y >= 0 && contactPos.y >= 2.38));
+    const isHighNetKill = !isAirborne && contactPos.y >= 2.25;
+    const isJumpSmash = isGoodJumpSmash || isHighNetKill;
+    const isTooLowStandingSmash = player.grounded && contactPos.y < 1.54 && netDist > 2.25;
+    const isMistimedLowSmash = isLateJumpSmash || isTooLowStandingSmash;
+
+    const netClearMargin = isGoodJumpSmash
+      ? (netDist < 2.4 ? 0.045 : 0.065)
+      : netDist < 2.4
+      ? 0.07
+      : netDist < 3.2
+      ? 0.10
+      : 0.13;
+    const netClearY = netTop + netClearMargin;
     const minDropAngleDeg = (Math.atan2(netClearY - contactPos.y, netDist) * 180) / Math.PI;
-    const minNetClearDeg = minDropAngleDeg + (netDist < 2.2 ? 1.1 : 1.7);
+    const minNetClearDeg = minDropAngleDeg + (isGoodJumpSmash ? 0.55 : netDist < 2.2 ? 1.1 : 1.7);
 
     let speedMult: number;
     let angleBonusDeg = 0;
@@ -478,7 +511,7 @@ export function computeShotPlan(
       angleBonusDeg = 2.4 * (1 - lowNorm); // slightly flatter half-smash
     } else if (chargeZone === 'optimal') {
       speedMult = 0.84 + optNorm * 0.20; // strong controlled smash (84%..104%)
-      angleBonusDeg = perfect ? -0.9 : 0;
+      angleBonusDeg = perfect ? (isGoodJumpSmash ? -1.4 : -0.9) : 0;
     } else {
       speedMult = 1.04 + overAmt * 0.08; // slight extra raw punch (+8% max)
       // Overcharging introduces slight execution variance on deep smashes, restrained on net sitters
@@ -486,9 +519,11 @@ export function computeShotPlan(
       angleBonusDeg = (Math.random() - 0.35) * errScale * overAmt * staminaFx.errorSpreadMult;
     }
 
-    // Near the net (< 3.0m), target a steep close/mid-court kill depth instead of aiming deep toward baseline
-    const rawTargetDepth = Math.max(2.3, Math.min(5.2, Math.abs(aimZ) || 3.9));
-    const nearKillCapZ = Math.min(5.2, 2.25 + netDist * 0.92);
+    // Good Jump Smash aims steeper & sharper into mid-court; near-net kills dive steeply inside front/mid court
+    const rawTargetDepth = Math.max(2.1, Math.min(5.2, Math.abs(aimZ) || 3.9));
+    const nearKillCapZ = isGoodJumpSmash
+      ? Math.min(4.75, 1.90 + netDist * 0.80)
+      : Math.min(5.2, 2.25 + netDist * 0.92);
     const smashDepthZ = Math.min(rawTargetDepth, nearKillCapZ);
     targetZ = oppSign * smashDepthZ;
 
@@ -497,92 +532,116 @@ export function computeShotPlan(
     const jitterX = (Math.random() - 0.5) * smashSpread;
     // Smash power uses dedicated smashPowerMult so low stamina noticeably strips smash power!
     const smashPowerScale = racket.powerBonus * balancePenalty * staminaFx.smashPowerMult;
-    const rawSmashSpeed = (isJumpSmash ? 51 : 43) * smashPowerScale * speedMult;
-    let smashSpeed = Math.max(17, Math.min(57, rawSmashSpeed));
+    const baseSmashSpeed = isGoodJumpSmash ? 54 : isJumpSmash ? 50 : 43;
+    const rawSmashSpeed = baseSmashSpeed * smashPowerScale * speedMult;
+    let smashSpeed = Math.max(17, Math.min(isGoodJumpSmash ? 61 : 56, rawSmashSpeed));
 
     const dx = targetX + jitterX - contactPos.x;
     const dz = targetZ - contactPos.z;
     const horiz = Math.max(0.3, Math.hypot(dx, dz));
 
     // Compute true steep geometric downward angle toward the near/mid court kill spot when height allows
+    const killSteepScale = isGoodJumpSmash ? 0.90 : 0.84;
     const geometricKillDeg =
-      contactPos.y >= 1.80
-        ? (Math.atan2(-contactPos.y * 0.84, Math.max(1.2, horiz)) * 180) / Math.PI
+      contactPos.y >= 1.75
+        ? (Math.atan2(-contactPos.y * killSteepScale, Math.max(1.05, horiz)) * 180) / Math.PI
         : -5.6;
-    const baseDesiredDeg = Math.max(-34, Math.min(isJumpSmash ? -10.4 : -5.6, geometricKillDeg));
+    const minJumpAngle = isGoodJumpSmash ? -12.8 : isJumpSmash ? -10.4 : -5.6;
+    const baseDesiredDeg = Math.max(-36, Math.min(minJumpAngle, geometricKillDeg));
+
     // Looking slightly down (-0.31..-0.52) keeps smashing steeper safely;
     // looking very low / too low (< -0.54, down to -0.74) drives the smash angle into the net!
     const pitchRad = !player.isAI && typeof lookPitch === 'number' ? lookPitch : -0.31;
-    const gentleDownSteepenDeg = Math.max(0, Math.min(1.6, (-0.34 - pitchRad) * 8));
+    const gentleDownSteepenDeg = Math.max(0, Math.min(1.8, (-0.34 - pitchRad) * 8));
     const tooLowRatio =
       !player.isAI && typeof lookPitch === 'number'
         ? Math.max(0, Math.min(1, (-0.54 - pitchRad) / 0.14))
         : 0;
+
     if (tooLowRatio > 0) {
-      const netTop = netHeightAtX((contactPos.x + targetX) * 0.5);
       const intoNetY = netTop - (0.04 + 0.34 * tooLowRatio);
       const intoNetDeg =
         (Math.atan2(intoNetY - contactPos.y, netDist) * 180) / Math.PI - 0.8 * tooLowRatio;
       elevationDeg = Math.min(baseDesiredDeg + angleBonusDeg, intoNetDeg);
+    } else if (isMistimedLowSmash) {
+      // Mistimed late jump / low smash:
+      //  - Low contact (< 1.88m) or plunging late near landing (vel.y < -3.65): drives INTO the net (NO free rescue!)
+      //  - Marginally low descent: rushed flat contact sprays long OUT past the 6.70m baseline
+      if (contactPos.y < 1.88 || player.vel.y < -3.65 || pitchRad <= -0.36) {
+        const dropDepth = Math.max(0, Math.min(1, (1.92 - contactPos.y) / 0.45));
+        const intoNetY = netTop - (0.06 + 0.24 * dropDepth);
+        elevationDeg = (Math.atan2(intoNetY - contactPos.y, netDist) * 180) / Math.PI - 0.6;
+      } else {
+        // Rushed upward scoop misses baseline long OUT (> 6.95m)
+        elevationDeg = minDropAngleDeg + 7.5;
+        targetZ = oppSign * (7.35 + overAmt * 0.65);
+        smashSpeed = Math.max(30, smashSpeed * 1.04);
+      }
     } else {
       elevationDeg = Math.max(minNetClearDeg, baseDesiredDeg - gentleDownSteepenDeg + angleBonusDeg);
     }
 
+    const finalDz = targetZ - contactPos.z;
+    const finalHoriz = Math.max(0.3, Math.hypot(dx, finalDz));
     const makeSmashVel = (spd: number, elevDeg: number): Vec3 => {
       const r = (elevDeg * Math.PI) / 180;
       return {
-        x: (dx / horiz) * Math.cos(r) * spd,
+        x: (dx / finalHoriz) * Math.cos(r) * spd,
         y: Math.sin(r) * spd,
-        z: (dz / horiz) * Math.cos(r) * spd,
+        z: (finalDz / finalHoriz) * Math.cos(r) * spd,
       };
     };
     let vel = makeSmashVel(smashSpeed, elevationDeg);
 
-    // High balls near the net smash steeply IN bounds even at heavy charge; deep smashes respect overcharge risk
-    const isNearHighKill = netDist < 2.8 && contactPos.y >= 1.80;
-    const maxSafeLandZ = isNearHighKill
-      ? 5.65
-      : chargeZone === 'overcharged'
-      ? 6.95
-      : player.isAI
-      ? 5.95
-      : 6.28;
+    // High balls near the net smash steeply IN bounds; only apply in-bounds trim to properly timed smashes!
+    if (!isMistimedLowSmash && tooLowRatio <= 0) {
+      const isNearHighKill = netDist < 2.8 && contactPos.y >= 1.80;
+      const maxSafeLandZ = isNearHighKill
+        ? 5.65
+        : chargeZone === 'overcharged'
+        ? 6.95
+        : player.isAI
+        ? 5.95
+        : isGoodJumpSmash
+        ? 5.75
+        : 6.28;
 
-    let simCheck = simulateLandingForLaunch(contactPos, vel, 0);
-    // 1. First steepen downward angle as far as net clearance allows so smash stays FAST & LETHAL!
-    if (!simCheck.hitNet && Math.abs(simCheck.landZ) > maxSafeLandZ && elevationDeg > minNetClearDeg + 0.25) {
-      let steepLo = minNetClearDeg;
-      let flatHi = elevationDeg;
-      for (let it = 0; it < 7; it++) {
-        const midDeg = 0.5 * (steepLo + flatHi);
-        const testRes = simulateLandingForLaunch(contactPos, makeSmashVel(smashSpeed, midDeg), 0);
-        if (!testRes.hitNet && Math.abs(testRes.landZ) <= maxSafeLandZ) {
-          steepLo = midDeg;
-        } else {
-          flatHi = midDeg;
+      let simCheck = simulateLandingForLaunch(contactPos, vel, 0);
+      // 1. First steepen downward angle as far as net clearance allows so smash stays FAST & LETHAL!
+      if (!simCheck.hitNet && Math.abs(simCheck.landZ) > maxSafeLandZ && elevationDeg > minNetClearDeg + 0.25) {
+        let steepLo = minNetClearDeg;
+        let flatHi = elevationDeg;
+        for (let it = 0; it < 7; it++) {
+          const midDeg = 0.5 * (steepLo + flatHi);
+          const testRes = simulateLandingForLaunch(contactPos, makeSmashVel(smashSpeed, midDeg), 0);
+          if (!testRes.hitNet && Math.abs(testRes.landZ) <= maxSafeLandZ) {
+            steepLo = midDeg;
+          } else {
+            flatHi = midDeg;
+          }
         }
+        elevationDeg = steepLo;
+        vel = makeSmashVel(smashSpeed, elevationDeg);
+        simCheck = simulateLandingForLaunch(contactPos, vel, 0);
       }
-      elevationDeg = steepLo;
-      vel = makeSmashVel(smashSpeed, elevationDeg);
-      simCheck = simulateLandingForLaunch(contactPos, vel, 0);
-    }
 
-    // 2. Fallback speed trim only if even maximum net-clearing steepness still sails past maxSafeLandZ
-    if (!simCheck.hitNet && Math.abs(simCheck.landZ) > maxSafeLandZ) {
-      let lo = 12;
-      let hi = smashSpeed;
-      for (let it = 0; it < 7; it++) {
-        const mid = 0.5 * (lo + hi);
-        const testVel = makeSmashVel(mid, elevationDeg);
-        const testRes = simulateLandingForLaunch(contactPos, testVel, 0);
-        if (testRes.hitNet || Math.abs(testRes.landZ) <= maxSafeLandZ) {
-          lo = mid;
-        } else {
-          hi = mid;
+      // 2. Fallback speed trim only if even maximum net-clearing steepness still sails past maxSafeLandZ
+      if (!simCheck.hitNet && Math.abs(simCheck.landZ) > maxSafeLandZ) {
+        let lo = 12;
+        let hi = smashSpeed;
+        for (let it = 0; it < 7; it++) {
+          const mid = 0.5 * (lo + hi);
+          const testVel = makeSmashVel(mid, elevationDeg);
+          const testRes = simulateLandingForLaunch(contactPos, testVel, 0);
+          if (testRes.hitNet || Math.abs(testRes.landZ) <= maxSafeLandZ) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
         }
+        smashSpeed = lo;
+        vel = makeSmashVel(smashSpeed, elevationDeg);
       }
-      smashSpeed = lo;
-      vel = makeSmashVel(smashSpeed, elevationDeg);
     }
 
     return {

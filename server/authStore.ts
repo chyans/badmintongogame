@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OUTFIT_CATALOG, RACKET_CATALOG } from '../shared/constants.ts';
+import { OUTFIT_CATALOG, RACKET_CATALOG, SHOE_CATALOG } from '../shared/constants.ts';
 import { isValidCountryCode } from '../shared/countries.ts';
 import type { CharacterLoadout, UserAccountPublic } from '../shared/types.ts';
 
@@ -63,9 +63,11 @@ function defaultLoadoutFor(username: string, countryCode: string): CharacterLoad
     skinTone: '#e0a984',
     hairColor: '#18181b',
     hairStyle: 'short',
+    outfitId: OUTFIT_CATALOG[0].id,
     jerseyColor: OUTFIT_CATALOG[0].jerseyColor,
     shortsColor: OUTFIT_CATALOG[0].shortsColor,
-    shoeColor: OUTFIT_CATALOG[0].shoeColor,
+    shoeId: SHOE_CATALOG[0].id,
+    shoeColor: SHOE_CATALOG[0].upperColor,
     racketId: RACKET_CATALOG[0].id,
   };
 }

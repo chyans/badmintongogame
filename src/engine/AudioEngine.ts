@@ -10,6 +10,8 @@ export class AudioEngine {
   private ambienceSrc: AudioBufferSourceNode | null = null;
   private ambienceGain: GainNode | null = null;
   private ambienceActive = false;
+  private lastSqueakAtMs = 0;
+  private lastCrowdAtMs = 0;
   public muted = false;
   public volume = 0.85;
   public reverbEnabled = true;
@@ -32,9 +34,17 @@ export class AudioEngine {
   }
 
   private setupBuses(ctx: AudioContext): void {
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -4;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 10;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.09;
+    limiter.connect(ctx.destination);
+
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : this.volume;
-    master.connect(ctx.destination);
+    master.connect(limiter);
     this.masterGain = master;
 
     const dry = ctx.createGain();
@@ -137,45 +147,63 @@ export class AudioEngine {
     const pan = Math.max(-0.65, Math.min(0.65, courtX / 3.2));
 
     const isSmash = shotType === 'smash';
+    const isDrive = shotType === 'drive';
+    const isBackhand = shotType === 'backhand';
     const isSoft = shotType === 'net' || shotType === 'drop' || shotType === 'serve_low';
+    const isClear = shotType === 'clear' || shotType === 'lift' || shotType === 'serve_flick';
     const power = Math.min(1, Math.max(0.18, speedKmh / 210));
     const jitter = 0.96 + Math.random() * 0.08;
 
-    // 1. Cork body thump + high-tension string punch
+    // 1. Cork body thump + high-tension string punch differentiated per shot family
     const bodyOsc = ctx.createOscillator();
     const bodyGain = ctx.createGain();
     bodyOsc.type = isSoft ? 'triangle' : 'sine';
-    const startFreq = (isSmash ? 680 : isSoft ? 410 : 520 + power * 130) * jitter;
-    const endFreq = isSmash ? 82 : isSoft ? 168 : 112;
+    const startFreq =
+      (isSmash
+        ? 690
+        : isBackhand
+        ? 610
+        : isDrive
+        ? 580
+        : isClear
+        ? 490
+        : isSoft
+        ? 360
+        : 520 + power * 130) * jitter;
+    const endFreq = isSmash ? 78 : isDrive ? 145 : isBackhand ? 120 : isClear ? 98 : isSoft ? 155 : 112;
+    const bodyDur = isSmash ? 0.125 : isDrive ? 0.056 : isSoft ? 0.052 : 0.086;
     bodyOsc.frequency.setValueAtTime(startFreq, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(endFreq, now + (isSmash ? 0.09 : 0.062));
+    bodyOsc.frequency.exponentialRampToValueAtTime(endFreq, now + bodyDur * 0.72);
 
     bodyGain.gain.setValueAtTime(0.001, now);
     bodyGain.gain.linearRampToValueAtTime(
-      isSmash ? 0.45 : isSoft ? 0.16 : 0.25 + power * 0.16,
+      isSmash ? 0.45 : isSoft ? 0.14 : isDrive ? 0.30 : isBackhand ? 0.32 : 0.25 + power * 0.15,
       now + 0.003
     );
-    bodyGain.gain.exponentialRampToValueAtTime(0.001, now + (isSmash ? 0.125 : 0.078));
+    bodyGain.gain.exponentialRampToValueAtTime(0.001, now + bodyDur);
     bodyOsc.connect(bodyGain);
     this.route(bodyGain, true, pan);
     bodyOsc.start(now);
-    bodyOsc.stop(now + 0.135);
+    bodyOsc.stop(now + bodyDur + 0.01);
 
-    // 2. High-tension 28lb graphite string resonance ("PING!")
+    // 2. High-tension 29lb graphite string resonance ("PING!")
     if (!isSoft) {
       const pingOsc = ctx.createOscillator();
       const pingGain = ctx.createGain();
       pingOsc.type = 'triangle';
-      const pFreq = (isSmash ? 2680 : 2160) * jitter;
+      const pFreq = (isSmash ? 2720 : isBackhand ? 2520 : isDrive ? 2380 : 2120) * jitter;
       pingOsc.frequency.setValueAtTime(pFreq, now);
-      pingOsc.frequency.exponentialRampToValueAtTime(pFreq * 0.78, now + 0.058);
+      pingOsc.frequency.exponentialRampToValueAtTime(pFreq * 0.78, now + 0.056);
       pingGain.gain.setValueAtTime(0.001, now);
-      pingGain.gain.linearRampToValueAtTime(isSmash ? 0.165 : 0.08 * power, now + 0.002);
-      pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
+      pingGain.gain.linearRampToValueAtTime(
+        isSmash ? 0.17 : isBackhand ? 0.11 : isDrive ? 0.095 : 0.075 * power,
+        now + 0.002
+      );
+      pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
       pingOsc.connect(pingGain);
       this.route(pingGain, true, pan);
       pingOsc.start(now);
-      pingOsc.stop(now + 0.068);
+      pingOsc.stop(now + 0.066);
     }
 
     // 3. String-snap feather air transient
@@ -183,21 +211,26 @@ export class AudioEngine {
     noise.buffer = this.noiseBuf;
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = isSmash ? 3450 : isSoft ? 1480 : 2400 + power * 1150;
-    filter.Q.value = isSoft ? 1.2 : 1.9;
+    filter.frequency.value = isSmash
+      ? 3550
+      : isDrive
+      ? 2850
+      : isBackhand
+      ? 2680
+      : isSoft
+      ? 1350
+      : 1950 + power * 900;
+    filter.Q.value = isSoft ? 1.15 : isDrive ? 2.1 : 1.85;
 
     const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(isSmash ? 0.48 : isSoft ? 0.11 : 0.22 + power * 0.2, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + (isSmash ? 0.072 : 0.046));
+    const nDur = isSmash ? 0.072 : isClear ? 0.062 : isSoft ? 0.036 : 0.048;
+    nGain.gain.setValueAtTime(isSmash ? 0.48 : isSoft ? 0.09 : isDrive ? 0.28 : 0.22 + power * 0.18, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + nDur);
 
     noise.connect(filter);
     filter.connect(nGain);
     this.route(nGain, true, pan);
     noise.start(now, Math.random() * 0.4, 0.09);
-
-    if (isSmash) {
-      this.playSwingWhoosh(1.0);
-    }
   }
 
   /**
@@ -322,23 +355,57 @@ export class AudioEngine {
     }
   }
 
-  public playShoeSqueak(): void {
+  public playShoeSqueak(intensity = 0.8, courtX = 0): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastSqueakAtMs < 95) return;
+    this.lastSqueakAtMs = nowMs;
+
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    const f0 = 1950 + Math.random() * 520;
-    osc.frequency.setValueAtTime(f0, now);
-    osc.frequency.exponentialRampToValueAtTime(f0 * (1.1 + Math.random() * 0.12), now + 0.05);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.028, now + 0.009);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
-    osc.connect(gain);
-    this.route(gain, true);
-    osc.start(now);
-    osc.stop(now + 0.068);
+    const pan = Math.max(-0.6, Math.min(0.6, courtX / 3.2));
+
+    if (intensity > 0.52) {
+      // High-grip PVC mat rubber chirp (sharp cut / split-step / lunge heel-brake)
+      const f0 = 2120 + Math.random() * 580;
+      const chirpVol = Math.min(0.038, 0.02 + intensity * 0.018);
+
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc1.type = 'sine';
+      osc2.type = 'triangle';
+      osc1.frequency.setValueAtTime(f0, now);
+      osc1.frequency.exponentialRampToValueAtTime(f0 * (1.14 + Math.random() * 0.1), now + 0.052);
+      osc2.frequency.setValueAtTime(f0 * 1.48, now);
+      osc2.frequency.exponentialRampToValueAtTime(f0 * 1.66, now + 0.045);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(chirpVol, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.064);
+
+      osc1.connect(gain);
+      osc2.connect(gain);
+      this.route(gain, true, pan);
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + 0.07);
+      osc2.stop(now + 0.07);
+    } else {
+      // Subtle grounded court foot-plant sub-thud for regular sprints
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(118 + Math.random() * 18, now);
+      osc.frequency.exponentialRampToValueAtTime(54, now + 0.055);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.032 + intensity * 0.03, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
+      osc.connect(gain);
+      this.route(gain, false, pan);
+      osc.start(now);
+      osc.stop(now + 0.068);
+    }
   }
 
   public playCrowdGasp(): void {
@@ -376,6 +443,10 @@ export class AudioEngine {
   public playCrowdReaction(level: 'soft' | 'excited' | 'roar'): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.noiseBuf) return;
+    const nowMs = performance.now();
+    if (level !== 'roar' && nowMs - this.lastCrowdAtMs < 550) return;
+    this.lastCrowdAtMs = nowMs;
+
     const now = ctx.currentTime;
     const dur = level === 'roar' ? 1.85 : level === 'excited' ? 1.05 : 0.65;
     const peak = level === 'roar' ? 0.16 : level === 'excited' ? 0.115 : 0.07;
