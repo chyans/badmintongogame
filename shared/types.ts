@@ -61,6 +61,7 @@ export type FacialHairStyle = 'clean' | 'stubble' | 'goatee' | 'short_beard';
 export interface CharacterLoadout {
   displayName: string;
   countryCode?: string; // 3-letter nation code (e.g. IDN, MAS, DEN, JPN, USA)
+  avatarUrl?: string; // Built-in '/avatars/...' preset or compressed image data URL
   modelUrl?: string; // optional drop-in Meshy/Mixamo .glb URL
   skinTone: string;
   faceId?: string;

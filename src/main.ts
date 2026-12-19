@@ -1,5 +1,7 @@
 import './styles/main.css';
+import { initGA4NavigationTracking, trackVirtualPageView } from './analytics/ga4.ts';
 import {
+  AVATAR_CATALOG,
   EYE_COLOR_CATALOG,
   FACE_CATALOG,
   FACIAL_HAIR_CATALOG,
@@ -42,9 +44,82 @@ import {
 import { getApiUrl, MultiplayerClient } from './network/MultiplayerClient.ts';
 
 const STORAGE_KEY = 'badminton-go-loadout-v1';
+initGA4NavigationTracking();
 const LEGACY_STORAGE_KEY = 'apex-shuttle-loadout-v1';
 const AUTH_TOKEN_KEY = 'badminton-go-auth-token-v1';
 const LEGACY_AUTH_TOKEN_KEY = 'apex-shuttle-auth-token-v1';
+
+function isSafeAvatarSrc(url?: string): url is string {
+  if (!url) return false;
+  if (AVATAR_CATALOG.some((a) => a.url === url)) return true;
+  return /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(url) && url.length <= 120_000;
+}
+
+function getAthleteInitials(name: string): string {
+  const parts = (name || 'P1').trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return (parts[0] || 'P1').slice(0, 2).toUpperCase();
+}
+
+function renderAvatarEl(el: HTMLElement | null, avatarUrl?: string, name = 'Player 1'): void {
+  if (!el) return;
+  el.innerHTML = '';
+  if (isSafeAvatarSrc(avatarUrl)) {
+    const img = document.createElement('img');
+    img.src = avatarUrl;
+    img.alt = `${name} profile picture`;
+    img.loading = 'lazy';
+    el.appendChild(img);
+  } else {
+    el.textContent = getAthleteInitials(name);
+  }
+}
+
+async function compressAvatarImageFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a PNG, JPG, or WebP image file.');
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Image is too large (max 12 MB).');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('Could not read that image file.'));
+      i.src = objectUrl;
+    });
+    const size = 192;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable.');
+    const minSide = Math.min(img.naturalWidth || size, img.naturalHeight || size);
+    const sx = Math.max(0, ((img.naturalWidth || minSide) - minSide) * 0.5);
+    const sy = Math.max(0, ((img.naturalHeight || minSide) - minSide) * 0.5);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+    const candidates: Array<[string, number]> = [
+      ['image/webp', 0.84],
+      ['image/webp', 0.66],
+      ['image/jpeg', 0.82],
+      ['image/jpeg', 0.64],
+    ];
+    for (const [mime, quality] of candidates) {
+      const dataUrl = canvas.toDataURL(mime, quality);
+      if (dataUrl.startsWith(`data:${mime}`) && dataUrl.length <= 95_000) {
+        return dataUrl;
+      }
+    }
+    throw new Error('Could not compress image under 95 KB.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 function loadSavedLoadout(): CharacterLoadout {
   try {
@@ -681,6 +756,7 @@ const mp = new MultiplayerClient({
   },
   onMatchStarted: (format, localPlayerId) => {
     inMatch = true;
+    trackVirtualPageView('/match/online', 'Badminton GO — Online Match');
     resetMatchHudTracking();
     menuOverlay.classList.add('hidden');
     matchOverModal.classList.add('hidden');
@@ -708,6 +784,8 @@ const mp = new MultiplayerClient({
     menuOverlay.classList.remove('hidden');
     if (activeParty) {
       selectMenuTab('party');
+    } else {
+      trackActiveMenuTabView();
     }
     syncTouchControlsUI();
     app.startPreviewBackground(loadout);
@@ -1303,6 +1381,19 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
 }
 
 // Main Menu Tabs
+const MENU_TAB_ANALYTICS: Record<'solo' | 'party' | 'locker', { path: string; title: string }> = {
+  solo: { path: '/', title: 'Badminton GO — Exhibition' },
+  party: { path: '/party', title: 'Badminton GO — Online Party' },
+  locker: { path: '/clubhouse', title: 'Badminton GO — Clubhouse' },
+};
+
+function trackActiveMenuTabView(): void {
+  const activeTabBtn = document.querySelector<HTMLButtonElement>('.tab.active');
+  const activeTab = (activeTabBtn?.dataset.tab as 'solo' | 'party' | 'locker' | undefined) ?? 'solo';
+  const meta = MENU_TAB_ANALYTICS[activeTab];
+  trackVirtualPageView(meta.path, meta.title);
+}
+
 function selectMenuTab(target: 'solo' | 'party' | 'locker'): void {
   document.querySelectorAll<HTMLButtonElement>('.tab').forEach((t) => {
     t.classList.toggle('active', t.dataset.tab === target);
@@ -1320,6 +1411,8 @@ function selectMenuTab(target: 'solo' | 'party' | 'locker'): void {
   }
   menuOverlay.classList.toggle('mode-locker', target === 'locker');
   menuOverlay.classList.toggle('mode-party', target === 'party');
+  const meta = MENU_TAB_ANALYTICS[target];
+  trackVirtualPageView(meta.path, meta.title);
 }
 
 document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
@@ -1401,6 +1494,7 @@ wireSegGroup('party-create-format', (v) => {
 function launchSoloMatch(): void {
   activeParty = null;
   inMatch = true;
+  trackVirtualPageView('/match/solo', 'Badminton GO — Solo Match');
   skillsModalOpen = false;
   skillsModal.classList.add('hidden');
   resetMatchHudTracking();
@@ -1451,9 +1545,11 @@ function exitToMenu(): void {
     } else {
       mp.leaveParty();
       app.startPreviewBackground(loadout);
+      trackActiveMenuTabView();
     }
   } else {
     app.startPreviewBackground(loadout);
+    trackActiveMenuTabView();
   }
 }
 
@@ -1780,10 +1876,14 @@ function renderPartyRoom(party: PartyState): void {
 
       const left = document.createElement('span');
       left.className = 'member-id-wrap';
-      left.innerHTML = renderCountryFlagSvg(m.loadout.countryCode, 'member-flag-svg');
+      const avatarChip = document.createElement('span');
+      avatarChip.className = 'avatar-chip sm';
+      renderAvatarEl(avatarChip, m.loadout.avatarUrl, m.name);
+      const flagSpan = document.createElement('span');
+      flagSpan.innerHTML = renderCountryFlagSvg(m.loadout.countryCode, 'member-flag-svg');
       const nameSpan = document.createElement('span');
       nameSpan.textContent = `${m.name}${m.isHost ? ' ★' : ''}`;
-      left.appendChild(nameSpan);
+      left.append(avatarChip, flagSpan, nameSpan);
 
       const badge = document.createElement('span');
       badge.className = `ready-badge ${m.ready ? 'ok' : ''}`;
@@ -1908,12 +2008,27 @@ function renderRacketThumbSvg(frameColor: string, accentColor: string, gripColor
     </svg>`;
 }
 
+function syncAvatarUI(): void {
+  const displayName = currentUser?.username ?? loadout.displayName ?? 'Player 1';
+  const activeAvatar = isSafeAvatarSrc(loadout.avatarUrl) ? loadout.avatarUrl : undefined;
+  renderAvatarEl(document.getElementById('avatar-current-preview'), activeAvatar, displayName);
+  renderAvatarEl(document.getElementById('lac-avatar'), activeAvatar, displayName);
+  renderAvatarEl(document.getElementById('lph-avatar'), activeAvatar, displayName);
+  renderAvatarEl(document.getElementById('auth-pill-avatar'), activeAvatar, displayName);
+  document
+    .querySelectorAll<HTMLButtonElement>('#avatar-preset-grid .avatar-preset-btn')
+    .forEach((btn) => {
+      btn.classList.toggle('active', !!activeAvatar && btn.dataset.avatarUrl === activeAvatar);
+    });
+}
+
 function syncLockerPreviewHud(): void {
   const code = (loadout.countryCode || 'INT').toUpperCase();
   const flagEl = document.getElementById('lph-flag');
   if (flagEl) flagEl.innerHTML = renderCountryFlagSvg(code, 'member-flag-svg');
   const nameEl = document.getElementById('lph-name');
   if (nameEl) nameEl.textContent = (loadout.displayName || 'Player 1').toUpperCase();
+  syncAvatarUI();
   const kit = findActiveOutfitPreset();
   const shoe = findActiveShoePreset();
   const racket = RACKET_CATALOG.find((r) => r.id === loadout.racketId) ?? RACKET_CATALOG[0];
@@ -1994,6 +2109,7 @@ function refreshAccountUI(): void {
     lockerEmail.textContent = 'Sign in or create an account to reserve your unique name & flag';
     lockerBtn.textContent = 'Sign In / Sign Up';
   }
+  syncAvatarUI();
 }
 
 let profileSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2002,7 +2118,11 @@ function scheduleServerProfileSync(includeUsername = false): void {
   if (profileSyncTimer) clearTimeout(profileSyncTimer);
   profileSyncTimer = setTimeout(async () => {
     try {
-      const { modelUrl: _omit, ...cleanLoadout } = loadout;
+      const { modelUrl: _omit, ...restLoadout } = loadout;
+      const cleanLoadout = {
+        ...restLoadout,
+        avatarUrl: isSafeAvatarSrc(loadout.avatarUrl) ? loadout.avatarUrl : '',
+      };
       const res = await fetch(getApiUrl('/api/auth/profile'), {
         method: 'PUT',
         headers: {
@@ -2041,6 +2161,7 @@ function applyAuthenticatedUser(user: UserAccountPublic, token?: string): void {
     ...user.loadout,
     displayName: user.username,
     countryCode: user.countryCode,
+    avatarUrl: user.loadout.avatarUrl,
     modelUrl: loadout.modelUrl,
   };
   Object.assign(loadout, merged);
@@ -2117,6 +2238,61 @@ function commitAppearanceEdit(focus?: ShowcaseFocus): void {
   scheduleServerProfileSync(false);
   if (focus) setFocusCamera(focus);
 }
+
+// Profile Picture Presets + Local File Upload
+const avatarPresetGrid = $('avatar-preset-grid');
+const avatarUploadNote = $('avatar-upload-note');
+const avatarFileInput = $<HTMLInputElement>('input-avatar-file');
+
+function setAvatarNote(msg: string, isError = false): void {
+  avatarUploadNote.textContent = msg;
+  avatarUploadNote.classList.toggle('error', isError);
+}
+
+AVATAR_CATALOG.forEach((ap) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'avatar-preset-btn';
+  btn.dataset.avatarUrl = ap.url;
+  btn.title = ap.name;
+  const img = document.createElement('img');
+  img.src = ap.url;
+  img.alt = ap.name;
+  btn.appendChild(img);
+  btn.addEventListener('click', () => {
+    loadout.avatarUrl = ap.url;
+    setAvatarNote(`Selected: ${ap.name}`);
+    commitAppearanceEdit();
+  });
+  avatarPresetGrid.appendChild(btn);
+});
+
+$('btn-upload-avatar').addEventListener('click', () => {
+  avatarFileInput.value = '';
+  avatarFileInput.click();
+});
+
+avatarFileInput.addEventListener('change', async () => {
+  const file = avatarFileInput.files?.[0];
+  if (!file) return;
+  try {
+    setAvatarNote('Processing photo...');
+    const compressedUrl = await compressAvatarImageFile(file);
+    loadout.avatarUrl = compressedUrl;
+    setAvatarNote(`Custom photo applied (${file.name})`);
+    commitAppearanceEdit();
+  } catch (err) {
+    setAvatarNote(err instanceof Error ? err.message : 'Failed to load photo.', true);
+  }
+});
+
+$('btn-clear-avatar').addEventListener('click', () => {
+  loadout.avatarUrl = undefined;
+  setAvatarNote('Reset to athlete initials avatar.');
+  commitAppearanceEdit();
+});
+
+syncAvatarUI();
 
 const faceList = $('face-list');
 FACE_CATALOG.forEach((f) => {

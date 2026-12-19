@@ -38,25 +38,25 @@ const PROFILES: Record<AIDifficulty, DifficultyProfile> = {
     jumpSmashAllowed: false,
   },
   national: {
-    reactionDelay: 0.14,
-    smashReactionDelay: 0.205,
+    reactionDelay: 0.15,
+    smashReactionDelay: 0.258,
     speedFactor: 0.91,
-    smashDefenseBoost: 0.96,
-    lungeBonusReach: 0.24,
-    accuracyError: 0.25,
-    smashRate: 0.54,
-    dropRate: 0.34,
+    smashDefenseBoost: 0.92,
+    lungeBonusReach: 0.20,
+    accuracyError: 0.26,
+    smashRate: 0.56,
+    dropRate: 0.36,
     jumpSmashAllowed: true,
   },
   world_tour: {
     reactionDelay: 0.08,
-    smashReactionDelay: 0.135,
+    smashReactionDelay: 0.195,
     speedFactor: 0.97,
-    smashDefenseBoost: 1.0,
-    lungeBonusReach: 0.28,
-    accuracyError: 0.14,
-    smashRate: 0.72,
-    dropRate: 0.38,
+    smashDefenseBoost: 0.97,
+    lungeBonusReach: 0.25,
+    accuracyError: 0.15,
+    smashRate: 0.74,
+    dropRate: 0.40,
     jumpSmashAllowed: true,
   },
 };
@@ -240,15 +240,15 @@ export function computeAIInput(
     input.moveX = (dx / dist) * effSpeed;
     input.moveZ = (dz / dist) * effSpeed;
     // Smart stamina management: conserve stamina unless closing a wide corner or urgent save
-    const sprintThreshold = isLowStamina ? 2.45 : isIncomingSmash ? 1.35 : 1.45;
+    const sprintThreshold = isLowStamina ? 2.45 : isIncomingSmash ? 1.35 : 1.40;
     if (dist > sprintThreshold && ai.stamina > 30 && (!isLowStamina || shuttleComingToMySide)) {
       input.sprint = true;
     }
     // Forecourt & wide defensive corner lunges (World Tour stretches farther than National on fast smashes)
     const isWorldTour = ai.difficulty === 'world_tour';
-    const lungeMinDist = isIncomingSmash ? (isWorldTour ? 1.12 : 1.20) : 1.15;
-    const lungeMaxDist = isIncomingSmash ? (isWorldTour ? 1.88 : 1.62) : 2.15;
-    const lungeYMax = isIncomingSmash ? (isWorldTour ? 1.32 : 1.22) : 1.12;
+    const lungeMinDist = isIncomingSmash ? (isWorldTour ? 1.15 : 1.24) : 1.15;
+    const lungeMaxDist = isIncomingSmash ? (isWorldTour ? 1.78 : 1.48) : 2.15;
+    const lungeYMax = isIncomingSmash ? (isWorldTour ? 1.26 : 1.14) : 1.12;
     const needsCornerOrSmashLunge =
       isIncomingSmash || Math.abs(targetZ) < 2.5 || Math.abs(dx) > 1.05;
     if (
@@ -367,11 +367,11 @@ export function computeAIInput(
     // Conserve energy when stamina is low or after consecutive smashes: prefer drops, clears & net play!
     const effectiveSmashRate =
       ai.consecutiveSmashes >= 2
-        ? profile.smashRate * 0.35
+        ? profile.smashRate * 0.42
         : isExhausted
-        ? profile.smashRate * 0.25
+        ? profile.smashRate * 0.48
         : isLowStamina
-        ? profile.smashRate * 0.52
+        ? profile.smashRate * 0.74
         : profile.smashRate;
     const effectiveDropRate = isLowStamina ? Math.min(0.82, profile.dropRate + 0.24) : profile.dropRate;
 

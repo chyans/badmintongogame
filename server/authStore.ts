@@ -2,9 +2,23 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OUTFIT_CATALOG, RACKET_CATALOG, SHOE_CATALOG } from '../shared/constants.ts';
+import { AVATAR_CATALOG, OUTFIT_CATALOG, RACKET_CATALOG, SHOE_CATALOG } from '../shared/constants.ts';
 import { isValidCountryCode } from '../shared/countries.ts';
 import type { CharacterLoadout, UserAccountPublic } from '../shared/types.ts';
+
+function sanitizeStoredAvatarUrl(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  if (AVATAR_CATALOG.some((a) => a.url === trimmed)) return trimmed;
+  if (
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed) &&
+    trimmed.length <= 120_000
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
 
 interface StoredAccount {
   id: string;
@@ -273,11 +287,13 @@ export class AuthStore {
     }
 
     const baseLoadout = defaultLoadoutFor(uCheck.clean, code);
+    const cleanAvatar = sanitizeStoredAvatarUrl(input.loadout?.avatarUrl);
     const mergedLoadout: CharacterLoadout = {
       ...baseLoadout,
       ...(input.loadout ?? {}),
       displayName: uCheck.clean,
       countryCode: code,
+      avatarUrl: cleanAvatar,
       modelUrl: undefined,
     };
 
@@ -368,11 +384,13 @@ export class AuthStore {
     }
 
     const baseLoadout = defaultLoadoutFor(uCheck.clean, code);
+    const cleanAvatar = sanitizeStoredAvatarUrl(input.loadout?.avatarUrl);
     const mergedLoadout: CharacterLoadout = {
       ...baseLoadout,
       ...(input.loadout ?? {}),
       displayName: uCheck.clean,
       countryCode: code,
+      avatarUrl: cleanAvatar,
       modelUrl: undefined,
     };
 
@@ -447,11 +465,16 @@ export class AuthStore {
     }
 
     if (patch.loadout) {
+      const hasAvatarPatch = Object.prototype.hasOwnProperty.call(patch.loadout, 'avatarUrl');
+      const nextAvatar = hasAvatarPatch
+        ? sanitizeStoredAvatarUrl(patch.loadout.avatarUrl)
+        : acc.loadout.avatarUrl;
       acc.loadout = {
         ...acc.loadout,
         ...patch.loadout,
         displayName: acc.username,
         countryCode: acc.countryCode,
+        avatarUrl: nextAvatar,
         modelUrl: undefined,
       };
     } else {

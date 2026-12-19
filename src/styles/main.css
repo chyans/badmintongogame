@@ -10105,3 +10105,158 @@ select.text-input {
     font-size: 9.5px;
   }
 }
+
+/* ── Athlete Profile Pictures & Avatar Selector ── */
+.lac-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.avatar-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #141a24;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+
+.avatar-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.avatar-chip.sm {
+  width: 21px;
+  height: 21px;
+  border-radius: 3px;
+  font-size: 9.5px;
+}
+
+.avatar-chip.md {
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
+}
+
+.avatar-chip.lg {
+  width: 38px;
+  height: 38px;
+  font-size: 14px;
+  border-color: rgba(0, 185, 138, 0.35);
+}
+
+.avatar-chip.xl {
+  width: 54px;
+  height: 54px;
+  border-radius: 5px;
+  font-size: 18px;
+  border: 1.5px solid rgba(0, 185, 138, 0.55);
+}
+
+.avatar-studio-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 10px;
+  background: #10151f;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 4px;
+  margin-bottom: 8px;
+}
+
+.avatar-studio-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.avatar-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mini-btn.primary {
+  background: rgba(0, 185, 138, 0.16);
+  border-color: rgba(0, 185, 138, 0.62);
+  color: #f2f4f7;
+}
+
+.mini-btn.primary:hover {
+  background: rgba(0, 185, 138, 0.26);
+  border-color: #00b98a;
+}
+
+.avatar-note {
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #929ba8;
+}
+
+.avatar-note.error {
+  color: #f87171;
+}
+
+.avatar-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.avatar-preset-btn {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  background: #10151f;
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.avatar-preset-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.avatar-preset-btn:hover {
+  border-color: rgba(255, 255, 255, 0.36);
+  transform: translateY(-1px);
+}
+
+.avatar-preset-btn.active {
+  border-color: #00b98a;
+  box-shadow: 0 0 0 1px rgba(0, 185, 138, 0.55);
+}
+
+@media (max-width: 480px) {
+  .avatar-preset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .avatar-chip.xl {
+    width: 48px;
+    height: 48px;
+  }
+}

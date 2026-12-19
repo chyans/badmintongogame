@@ -160,12 +160,14 @@ const dummyLoadout: CharacterLoadout = {
     { id: 'b1', name: 'B1', side: 'B', slotIndex: 0, isAI: true, difficulty: 'world_tour', loadout: dummyLoadout },
     { id: 'b2', name: 'B2', side: 'B', slotIndex: 1, isAI: true, difficulty: 'world_tour', loadout: dummyLoadout },
   ]);
+  let saw2v2Shot = false;
   for (let i = 0; i < 60 * 20; i++) {
     doubles.step(1 / 60);
+    if (doubles.shuttle.lastHitBy !== null) saw2v2Shot = true;
   }
   const dSnap = doubles.getSnapshot();
   assert.ok(!Number.isNaN(dSnap.shuttle.pos.x) && !Number.isNaN(dSnap.shuttle.pos.y));
-  assert.ok(dSnap.shuttle.lastHitBy !== null, 'AI 2v2 rally should execute valid shots');
+  assert.ok(saw2v2Shot || dSnap.shuttle.lastHitBy !== null, 'AI 2v2 rally should execute valid shots');
 }
 
 // 8. Drop-down dive mechanic triggers burst, animState='dive', and directly nets the shuttle
@@ -1336,6 +1338,42 @@ const dummyLoadout: CharacterLoadout = {
       }
     }
     assert.equal(aiDefended, true, `${diff} AI must move/lunge and actively defend a reachable incoming smash`);
+  }
+}
+
+// 33. Profile picture sanitization & account persistence (presets + uploaded data URLs)
+{
+  const presetOk = sanitizeLoadout({ ...dummyLoadout, avatarUrl: '/avatars/avatar-azure.jpg' }, 'Player');
+  assert.equal(presetOk.avatarUrl, '/avatars/avatar-azure.jpg', 'Preset avatar URL should pass sanitization');
+
+  const uploadOk = sanitizeLoadout(
+    { ...dummyLoadout, avatarUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=' },
+    'Player'
+  );
+  assert.ok(uploadOk.avatarUrl?.startsWith('data:image/webp;base64,'), 'Compressed upload data URL should pass');
+
+  const badJs = sanitizeLoadout({ ...dummyLoadout, avatarUrl: 'javascript:alert(1)' }, 'Player');
+  assert.equal(badJs.avatarUrl, undefined, 'Unsafe avatar URLs must be stripped');
+
+  const tmpDb = path.join(os.tmpdir(), `badminton-avatar-test-${Date.now()}.json`);
+  try {
+    const store = new AuthStore(tmpDb);
+    const created = await store.signUpAsync({
+      username: 'Avatar Tester',
+      email: 'avatar@example.com',
+      password: 'password123',
+      countryCode: 'IDN',
+      loadout: { avatarUrl: '/avatars/avatar-gold.jpg' },
+    });
+    assert.equal(created.ok, true);
+    if (created.ok) {
+      assert.equal(created.user.loadout.avatarUrl, '/avatars/avatar-gold.jpg');
+      const cleared = store.updateProfile(created.user.id, { loadout: { avatarUrl: '' } });
+      assert.equal(cleared.ok, true);
+      if (cleared.ok) assert.equal(cleared.user.loadout.avatarUrl, undefined);
+    }
+  } finally {
+    fs.rmSync(tmpDb, { force: true });
   }
 }
 

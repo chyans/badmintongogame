@@ -1,6 +1,14 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-16585948241"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+      gtag('config', 'G-16585948241');
+    </script>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
@@ -1005,6 +1013,7 @@
               <button id="btn-open-signup" class="topbar-auth-btn primary" type="button">Sign Up</button>
             </div>
             <div id="auth-user-pill" class="auth-user-pill hidden">
+              <span id="auth-pill-avatar" class="avatar-chip sm" aria-hidden="true"></span>
               <span id="auth-pill-flag" class="auth-pill-flag"></span>
               <span id="auth-pill-name" class="auth-pill-name">PLAYER 1</span>
               <button id="btn-signout" class="auth-signout-btn" type="button" title="Sign Out">Sign Out</button>
@@ -1038,6 +1047,7 @@
             <!-- Live 3D Clubhouse Preview Info Pill (visible in Clubhouse tab) -->
             <div id="locker-preview-hud" class="locker-preview-hud" aria-live="polite">
               <div class="lph-top">
+                <span id="lph-avatar" class="avatar-chip md" aria-hidden="true"></span>
                 <span id="lph-flag" class="country-flag-box" aria-hidden="true"></span>
                 <div class="lph-id">
                   <span class="lph-kicker">LIVE 3D PREVIEW &bull; DRAG TO ROTATE</span>
@@ -1355,9 +1365,12 @@
                 </div>
 
                 <div class="locker-account-card" id="locker-account-card">
-                  <div class="lac-info">
-                    <span class="lac-kicker" id="lac-status-label">GUEST ATHLETE</span>
-                    <strong class="lac-sub" id="lac-email-label">Sign in to reserve your unique name &amp; country flag</strong>
+                  <div class="lac-left">
+                    <span id="lac-avatar" class="avatar-chip lg" aria-hidden="true"></span>
+                    <div class="lac-info">
+                      <span class="lac-kicker" id="lac-status-label">GUEST ATHLETE</span>
+                      <strong class="lac-sub" id="lac-email-label">Sign in to reserve your unique name &amp; country flag</strong>
+                    </div>
                   </div>
                   <button id="btn-locker-auth" class="mini-btn" type="button">Sign In / Sign Up</button>
                 </div>
@@ -1374,6 +1387,25 @@
                       <select id="select-player-country" class="text-input country-select"></select>
                     </div>
                   </div>
+                </div>
+
+                <div class="block">
+                  <div class="field-label-row">
+                    <label class="field-label">Profile Picture</label>
+                    <span class="field-sub-tag">UPLOAD OR PRO AVATAR</span>
+                  </div>
+                  <div class="avatar-studio-row">
+                    <span id="avatar-current-preview" class="avatar-chip xl"></span>
+                    <div class="avatar-studio-actions">
+                      <div class="avatar-btn-row">
+                        <button id="btn-upload-avatar" class="mini-btn primary" type="button">Upload Photo</button>
+                        <button id="btn-clear-avatar" class="mini-btn" type="button">Default</button>
+                        <input id="input-avatar-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/*" hidden />
+                      </div>
+                      <span id="avatar-upload-note" class="avatar-note">Choose a photo from your device or pick an athlete portrait below.</span>
+                    </div>
+                  </div>
+                  <div id="avatar-preset-grid" class="avatar-preset-grid" role="group" aria-label="Preset Athlete Profile Pictures"></div>
                 </div>
 
                 <div class="block">

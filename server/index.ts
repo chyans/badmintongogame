@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  AVATAR_CATALOG,
   EYE_COLOR_CATALOG,
   FACE_CATALOG,
   HAIR_CATALOG,
@@ -87,7 +88,22 @@ function sanitizeHex(val: unknown, fallback: string): string {
   return typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim()) ? val.trim() : fallback;
 }
 
+function sanitizeAvatarUrl(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  if (AVATAR_CATALOG.some((a) => a.url === trimmed)) return trimmed;
+  if (
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed) &&
+    trimmed.length <= 120_000
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
+
 export function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined, fallbackName = 'Player'): CharacterLoadout {
+  const validAvatar = sanitizeAvatarUrl(raw?.avatarUrl);
   const rawHair = raw?.hairStyle;
   const validHair =
     HAIR_CATALOG.some((h) => h.id === rawHair) || rawHair === 'short' || rawHair === 'swept'
@@ -118,6 +134,7 @@ export function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined, fall
   return {
     displayName: cleanName || fallbackName,
     countryCode: getCountryByCode(raw?.countryCode).code,
+    ...(validAvatar ? { avatarUrl: validAvatar } : {}),
     skinTone: sanitizeHex(raw?.skinTone, '#e0a984'),
     faceId: validFace,
     eyeColor: sanitizeHex(raw?.eyeColor, EYE_COLOR_CATALOG[0].hex),
@@ -685,7 +702,7 @@ function readJsonBody<T>(req: http.IncomingMessage): Promise<T | null> {
     let bytes = 0;
     req.on('data', (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes <= 64 * 1024) chunks.push(chunk);
+      if (bytes <= 192 * 1024) chunks.push(chunk);
     });
     req.on('end', () => {
       try {

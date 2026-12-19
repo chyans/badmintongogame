@@ -456,3 +456,18 @@ export const HAIR_COLOR_CATALOG: HairColorOption[] = [
   { id: 'platinum', name: 'Ash Platinum', hex: '#cfc9bd' },
   { id: 'silver', name: 'Silver Slate', hex: '#88909b' },
 ];
+
+export interface AvatarPreset {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export const AVATAR_CATALOG: AvatarPreset[] = [
+  { id: 'azure', name: 'Azure Ace', url: '/avatars/avatar-azure.jpg' },
+  { id: 'crimson', name: 'Crimson Smash', url: '/avatars/avatar-crimson.jpg' },
+  { id: 'emerald', name: 'Emerald Star', url: '/avatars/avatar-emerald.jpg' },
+  { id: 'gold', name: 'Finals Gold', url: '/avatars/avatar-gold.jpg' },
+  { id: 'shuttle', name: 'GO Crest', url: '/avatars/avatar-shuttle.jpg' },
+  { id: 'smash', name: 'Jump Smash', url: '/avatars/avatar-smash.jpg' },
+];
