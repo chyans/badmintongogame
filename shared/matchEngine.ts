@@ -879,7 +879,7 @@ export class BadmintonMatchEngine {
       const isAirborneSmash = !p.grounded && activeShot === 'smash';
       const isNetOrDive = activeShot === 'net' || p.diveTimer > 0;
       const horizDist = Math.hypot(p.pos.x - shuttle.pos.x, p.pos.z - shuttle.pos.z);
-      const aiLungeBonus = p.difficulty === 'world_tour' ? 0.48 : p.difficulty === 'national' ? 0.36 : 0.24;
+      const aiLungeBonus = p.difficulty === 'world_tour' ? 0.30 : p.difficulty === 'national' ? 0.26 : 0.22;
       const maxReach = p.isAI
         ? (isAirborneSmash ? PLAYER_PARAMS.STRIKE_REACH - 0.16 : PLAYER_PARAMS.RACKET_REACH - 0.36) +
           (p.diveTimer > 0
