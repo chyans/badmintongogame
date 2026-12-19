@@ -1,5 +1,5 @@
 import { COURT, PLAYER_PARAMS } from './constants.ts';
-import { predictShuttleTrajectory } from './physics.ts';
+import { ShuttlePredictionCache } from './physics.ts';
 import { getBoxXRange } from './rules.ts';
 import { canShotReachShuttleSide, getShuttleLocalCoords } from './shots.ts';
 import type {
@@ -48,6 +48,17 @@ const PROFILES: Record<AIDifficulty, DifficultyProfile> = {
     jumpSmashAllowed: true,
   },
 };
+
+const aiPredictionCaches = new WeakMap<ShuttleSimState, ShuttlePredictionCache>();
+
+function getCachedAIPrediction(shuttle: ShuttleSimState) {
+  let cache = aiPredictionCaches.get(shuttle);
+  if (!cache) {
+    cache = new ShuttlePredictionCache();
+    aiPredictionCaches.set(shuttle, cache);
+  }
+  return cache.predict(shuttle, 1.75, 2.4);
+}
 
 export function computeAIInput(
   ai: PlayerSimState,
@@ -139,7 +150,7 @@ export function computeAIInput(
   }
 
   if (shuttleComingToMySide && shuttle.timeSinceHit >= profile.reactionDelay) {
-    const pred = predictShuttleTrajectory(shuttle, 1.75, 2.4);
+    const pred = getCachedAIPrediction(shuttle);
     const onMyHalf =
       (ai.side === 'A' && pred.interceptPos.z < 0.25) ||
       (ai.side === 'B' && pred.interceptPos.z > -0.25);

@@ -4,14 +4,16 @@ import {
   BadmintonMatchEngine,
   type PlayerSlotConfig,
 } from '@shared/matchEngine.ts';
-import { predictShuttleTrajectory } from '@shared/physics.ts';
+import { ShuttlePredictionCache } from '@shared/physics.ts';
 import type {
   AIDifficulty,
   CharacterLoadout,
   MatchFormat,
   MatchSnapshot,
   PlayerInputState,
+  PlayerSimState,
   ShotType,
+  ShuttleSimState,
   TeamSide,
 } from '@shared/types.ts';
 import { ArenaScene } from './ArenaScene.ts';
@@ -21,8 +23,10 @@ import { CharacterRig } from './CharacterRig.ts';
 import { EffectsRenderer } from './EffectsRenderer.ts';
 import { GraphicsPipeline, type GraphicsQuality } from './GraphicsPipeline.ts';
 import { MobileControls } from './MobileControls.ts';
+import type { ClientRenderStats } from './PerfMonitor.ts';
 import { ReplaySystem, type ReplayStatus } from './ReplaySystem.ts';
 import { ShuttleRenderer } from './ShuttleRenderer.ts';
+import { interpolateSnapshots, OnlineSnapshotBuffer } from './SnapshotInterpolator.ts';
 import type { TournamentConfig } from './Tournaments.ts';
 
 export interface GameHUDCallbacks {
@@ -33,6 +37,8 @@ export interface GameHUDCallbacks {
   onCursorStateChange?: (cursorOpen: boolean, isOnline: boolean) => void;
   onReplayStatus?: (status: ReplayStatus) => void;
   onReplayHighlight?: (label: string) => void;
+  onQualityChange?: (quality: GraphicsQuality, resolutionScale: number) => void;
+  onFrameRendered?: (frameMs: number, nowMs: number, stats: ClientRenderStats, isOnline: boolean) => void;
 }
 
 export class GameApp {
@@ -73,6 +79,7 @@ export class GameApp {
   private hudCallbacks: GameHUDCallbacks;
   private container: HTMLElement;
   private paused = false;
+  private onlineMenuOpen = false;
   private showcaseActive = false;
   private showcaseDragging = false;
   private showcaseLastPointerX: number | null = null;
@@ -91,6 +98,35 @@ export class GameApp {
   private wasOptimalCharge = false;
   private readonly meterProjVec = new THREE.Vector3();
   private readonly meterRightVec = new THREE.Vector3();
+  private viewportRect = { left: 0, top: 0, width: 1280, height: 720 };
+
+  // Fixed-timestep & interpolation state
+  private readonly FIXED_DT = 1 / 60;
+  private soloAccumSec = 0;
+  private prevSoloSnap: MatchSnapshot | null = null;
+  private currSoloSnap: MatchSnapshot | null = null;
+  private soloScratchPlayers: PlayerSimState[] = [];
+  private soloScratchShuttle: ShuttleSimState = {
+    pos: { x: 0, y: 1.05, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    dir: { x: 0, y: 0, z: 1 },
+    active: false,
+    inPlay: false,
+    waitingForServe: true,
+    isServeShot: false,
+    timeSinceHit: 0,
+    tumbleSpin: 0,
+    lastHitBy: null,
+    lastHitSide: null,
+    lastShotType: null,
+    lastHitSpeedKmh: 0,
+    clippedNet: false,
+  };
+  private onlineSnapBuffer = new OnlineSnapshotBuffer();
+  private landingPredCache = new ShuttlePredictionCache();
+  private lastSentLookYaw = 0;
+  private lastSentLookPitch = 0;
+  private lastSentWasMoving = false;
 
   constructor(container: HTMLElement, callbacks: GameHUDCallbacks = {}) {
     this.container = container;
@@ -108,20 +144,36 @@ export class GameApp {
     this.renderer.toneMappingExposure = 1.0;
     container.appendChild(this.renderer.domElement);
 
+    const wInit = container.clientWidth || window.innerWidth;
+    const hInit = container.clientHeight || window.innerHeight;
+    this.viewportRect = { left: 0, top: 0, width: wInit, height: hInit };
+
     this.arena = new ArenaScene();
-    this.cameraRig = new CameraRig(
-      (container.clientWidth || window.innerWidth) /
-        (container.clientHeight || window.innerHeight)
-    );
-    this.cameraRig.updateAspect(
-      (container.clientWidth || window.innerWidth) /
-        (container.clientHeight || window.innerHeight)
-    );
+    this.cameraRig = new CameraRig(wInit / hInit);
+    this.cameraRig.updateAspect(wInit / hInit);
+    const lowCores = typeof navigator !== 'undefined' && (navigator.hardwareConcurrency || 8) <= 4;
+    let isSoftwareGpu = false;
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const gpuStr = String(
+        dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+      ).toLowerCase();
+      isSoftwareGpu = /swiftshader|llvmpipe|softpipe|microsoft basic render/.test(gpuStr);
+    } catch {
+      // ignore extension errors
+    }
+    const initialQuality: GraphicsQuality =
+      isSoftwareGpu || this.isTouchHardware || lowCores ? 'medium' : 'high';
     this.graphics = new GraphicsPipeline(
       this.renderer,
       this.arena.scene,
       this.cameraRig.camera,
-      this.isTouchHardware ? 'medium' : 'high'
+      initialQuality,
+      (q, resScale) => {
+        this.arena.setGraphicsQuality(q);
+        this.hudCallbacks.onQualityChange?.(q, resScale);
+      }
     );
     this.arena.setGraphicsQuality(this.graphics.quality);
     this.shuttleRenderer = new ShuttleRenderer(this.arena.scene);
@@ -243,6 +295,11 @@ export class GameApp {
     ];
     this.isOnlineMode = false;
     this.localPlayerId = 'demo-a';
+    this.soloAccumSec = 0;
+    this.prevSoloSnap = null;
+    this.currSoloSnap = null;
+    this.onlineSnapBuffer.reset();
+    this.landingPredCache.reset();
     this.localEngine = new BadmintonMatchEngine('1v1', slots);
     this.syncRigsFromSnapshot(this.localEngine.getSnapshot());
     this.refreshMobileControlsVisibility(false);
@@ -255,6 +312,7 @@ export class GameApp {
   ): void {
     this.audio.unlock();
     this.paused = false;
+    this.onlineMenuOpen = false;
     this.isOnlineMode = false;
     this.sendOnlineInput = null;
     this.localPlayerId = 'human-1';
@@ -316,6 +374,11 @@ export class GameApp {
       });
     }
 
+    this.soloAccumSec = 0;
+    this.prevSoloSnap = null;
+    this.currSoloSnap = null;
+    this.onlineSnapBuffer.reset();
+    this.landingPredCache.reset();
     this.localEngine = new BadmintonMatchEngine(format, slots);
     this.lastEventId = -1;
     this.replay.reset();
@@ -343,6 +406,7 @@ export class GameApp {
   ): void {
     this.audio.unlock();
     this.paused = false;
+    this.onlineMenuOpen = false;
     this.isOnlineMode = true;
     this.localEngine = null;
     this.latestSnapshot = null;
@@ -351,6 +415,11 @@ export class GameApp {
     this.lastOnlineInputSendMs = 0;
     this.lastSentCharging = null;
     this.lastEventId = -1;
+    this.soloAccumSec = 0;
+    this.prevSoloSnap = null;
+    this.currSoloSnap = null;
+    this.onlineSnapBuffer.reset();
+    this.landingPredCache.reset();
     this.replay.reset();
     this.hudCallbacks.onReplayStatus?.(this.replay.getStatus());
     this.audio.setMatchAmbience(true);
@@ -370,10 +439,14 @@ export class GameApp {
 
   public receiveOnlineSnapshot(snapshot: MatchSnapshot): void {
     if (!this.isOnlineMode) return;
+    if (snapshot.phase === 'match_over' && this.onlineMenuOpen) {
+      this.onlineMenuOpen = false;
+      this.hudCallbacks.onPauseChange?.(false);
+    }
     this.latestSnapshot = snapshot;
+    this.onlineSnapBuffer.push(snapshot, performance.now());
     this.syncRigsFromSnapshot(snapshot);
     this.handleMatchEvents(snapshot);
-    this.hudCallbacks.onSnapshot?.(snapshot, this.localPlayerId);
   }
 
   public updateLocalLoadoutPreview(loadout: CharacterLoadout): void {
@@ -387,9 +460,32 @@ export class GameApp {
     }
   }
 
+  public setOnlineMenuOpen(open: boolean): void {
+    if (!this.isOnlineMode || !this.matchActive) return;
+    this.onlineMenuOpen = open;
+    this.refreshMobileControlsVisibility(this.matchActive);
+    if (open) {
+      this.cancelActiveCharge();
+      this.mouseButtonsDown.clear();
+      this.mouseChordSmash = false;
+      this.mouseChordConsumed = false;
+      this.hudCallbacks.onPauseChange?.(true);
+      this.openCursor();
+    } else {
+      this.hudCallbacks.onPauseChange?.(false);
+      if (!this.isTouchControlsActive()) {
+        this.lockCameraCursor();
+      }
+    }
+  }
+
   public setPaused(p: boolean): void {
-    if (this.isOnlineMode) return;
+    if (this.isOnlineMode) {
+      this.setOnlineMenuOpen(p);
+      return;
+    }
     this.paused = p;
+    this.refreshMobileControlsVisibility(this.matchActive);
     this.hudCallbacks.onPauseChange?.(p);
     if (p) {
       this.openCursor();
@@ -448,7 +544,9 @@ export class GameApp {
   }
 
   public refreshMobileControlsVisibility(inMatchNow: boolean): void {
-    this.mobileControls.setVisible(inMatchNow && this.isTouchControlsActive());
+    this.mobileControls.setVisible(
+      inMatchNow && !this.paused && !this.onlineMenuOpen && this.isTouchControlsActive()
+    );
   }
 
   public cycleCamera(): CameraMode {
@@ -504,7 +602,7 @@ export class GameApp {
     playerPos: { x: number; y: number; z: number }
   ): { x: number; y: number } {
     const cam = this.cameraRig.camera;
-    const rect = this.renderer.domElement.getBoundingClientRect();
+    const rect = this.viewportRect;
     const w = rect.width || window.innerWidth;
     const h = rect.height || window.innerHeight;
 
@@ -559,8 +657,12 @@ export class GameApp {
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
-    this.graphics.setQuality(quality);
+    this.graphics.setQuality(quality, true);
     this.arena.setGraphicsQuality(quality);
+  }
+
+  public setAdaptiveGraphics(enabled: boolean): void {
+    this.graphics.adaptiveEnabled = enabled;
   }
 
   public getGraphicsQuality(): GraphicsQuality {
@@ -805,17 +907,19 @@ export class GameApp {
   ): PlayerInputState {
     let sx = 0;
     let sy = 0;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) sx -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) sx += 1;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) sy += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) sy -= 1;
+    if (!this.onlineMenuOpen) {
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) sx -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) sx += 1;
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) sy += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) sy -= 1;
 
-    // Combine with virtual mobile joystick if active
-    if (Math.abs(this.mobileControls.state.moveX) > 0.05) {
-      sx = this.mobileControls.state.moveX;
-    }
-    if (Math.abs(this.mobileControls.state.moveY) > 0.05) {
-      sy = this.mobileControls.state.moveY;
+      // Combine with virtual mobile joystick if active
+      if (Math.abs(this.mobileControls.state.moveX) > 0.05) {
+        sx = this.mobileControls.state.moveX;
+      }
+      if (Math.abs(this.mobileControls.state.moveY) > 0.05) {
+        sy = this.mobileControls.state.moveY;
+      }
     }
 
     // Move freely relative to the unlocked camera's look direction!
@@ -841,9 +945,10 @@ export class GameApp {
       aimX,
       aimZ: clampedAimZ,
       sprint:
-        this.keys.has('ShiftLeft') ||
-        this.keys.has('ShiftRight') ||
-        this.mobileControls.state.sprint,
+        !this.onlineMenuOpen &&
+        (this.keys.has('ShiftLeft') ||
+          this.keys.has('ShiftRight') ||
+          this.mobileControls.state.sprint),
       splitStep: this.queuedSplitStep,
       lunge: this.queuedLunge,
       dive: this.queuedDive,
@@ -869,7 +974,8 @@ export class GameApp {
 
   private loop = (nowMs: number): void => {
     this.animFrameId = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const frameMs = Math.max(0.5, nowMs - this.lastFrameMs);
+    const dt = Math.min(0.05, frameMs / 1000);
     this.lastFrameMs = nowMs;
 
     let snap = this.latestSnapshot;
@@ -883,45 +989,93 @@ export class GameApp {
       }
     } else if (!this.isOnlineMode && this.localEngine) {
       if (!this.paused && !this.showcaseActive) {
+        this.soloAccumSec = Math.min(this.soloAccumSec + dt, this.FIXED_DT * 4);
         const localP = this.localEngine.players.find((p) => p.id === this.localPlayerId);
-        if (localP && !localP.isAI) {
-          this.localEngine.setPlayerInput(
-            this.localPlayerId,
-            this.buildLocalInput(localP.side, localP.pos)
+        while (this.soloAccumSec >= this.FIXED_DT) {
+          this.prevSoloSnap = this.currSoloSnap ?? this.localEngine.getSnapshot();
+          if (localP && !localP.isAI) {
+            this.localEngine.setPlayerInput(
+              this.localPlayerId,
+              this.buildLocalInput(localP.side, localP.pos)
+            );
+          }
+          this.localEngine.step(this.FIXED_DT);
+          this.currSoloSnap = this.localEngine.getSnapshot();
+          this.handleMatchEvents(this.currSoloSnap);
+          if (this.matchActive) {
+            const highlight = this.replay.record(this.currSoloSnap);
+            if (highlight) {
+              this.hudCallbacks.onReplayHighlight?.(highlight);
+            }
+          }
+          this.soloAccumSec -= this.FIXED_DT;
+        }
+        if (this.prevSoloSnap && this.currSoloSnap) {
+          snap = interpolateSnapshots(
+            this.prevSoloSnap,
+            this.currSoloSnap,
+            this.soloAccumSec / this.FIXED_DT,
+            this.soloScratchPlayers,
+            this.soloScratchShuttle
           );
+          this.latestSnapshot = this.currSoloSnap;
+        } else {
+          snap = this.localEngine.getSnapshot();
+          this.latestSnapshot = snap;
         }
-        this.localEngine.step(dt);
-      } else if (this.showcaseActive) {
-        const localP = this.localEngine.players.find((p) => p.id === this.localPlayerId);
-        if (localP) localP.animTime += dt;
-      }
-      snap = this.localEngine.getSnapshot();
-      this.latestSnapshot = snap;
-      this.handleMatchEvents(snap);
-      if (this.matchActive && !this.paused) {
-        const highlight = this.replay.record(snap);
-        if (highlight) {
-          this.hudCallbacks.onReplayHighlight?.(highlight);
+      } else {
+        if (this.showcaseActive) {
+          const localP = this.localEngine.players.find((p) => p.id === this.localPlayerId);
+          if (localP) localP.animTime += dt;
         }
+        snap = this.localEngine.getSnapshot();
+        this.latestSnapshot = snap;
       }
       this.hudCallbacks.onSnapshot?.(snap, this.localPlayerId);
-    } else if (this.isOnlineMode && snap && !this.paused) {
-      const localP = snap.players.find((p) => p.id === this.localPlayerId);
-      if (localP) {
-        const hasImmediateAction =
-          this.queuedShot !== null ||
-          this.queuedSplitStep ||
-          this.queuedLunge ||
-          this.queuedDive ||
-          this.queuedJump ||
-          this.queuedCancelCharge ||
-          this.activeChargeShot !== this.lastSentCharging;
-        if (hasImmediateAction || nowMs - this.lastOnlineInputSendMs >= 16) {
-          this.lastOnlineInputSendMs = nowMs;
-          this.lastSentCharging = this.activeChargeShot;
-          this.sendOnlineInput?.(this.buildLocalInput(localP.side, localP.pos));
+    } else if (this.isOnlineMode && this.latestSnapshot) {
+      if (!this.paused) {
+        const localP = this.latestSnapshot.players.find((p) => p.id === this.localPlayerId);
+        if (localP) {
+          const hasImmediateAction =
+            this.queuedShot !== null ||
+            this.queuedSplitStep ||
+            this.queuedLunge ||
+            this.queuedDive ||
+            this.queuedJump ||
+            this.queuedCancelCharge ||
+            this.activeChargeShot !== this.lastSentCharging;
+          const isMoving =
+            !this.onlineMenuOpen &&
+            (this.keys.has('KeyA') ||
+              this.keys.has('KeyD') ||
+              this.keys.has('KeyW') ||
+              this.keys.has('KeyS') ||
+              this.keys.has('ArrowLeft') ||
+              this.keys.has('ArrowRight') ||
+              this.keys.has('ArrowUp') ||
+              this.keys.has('ArrowDown') ||
+              Math.abs(this.mobileControls.state.moveX) > 0.05 ||
+              Math.abs(this.mobileControls.state.moveY) > 0.05);
+          const lookChanged =
+            Math.abs(this.cameraRig.yaw - this.lastSentLookYaw) > 0.008 ||
+            Math.abs(this.cameraRig.pitch - this.lastSentLookPitch) > 0.008;
+          const sendInterval =
+            isMoving || this.lastSentWasMoving || this.activeChargeShot !== null || lookChanged
+              ? 16
+              : 100;
+
+          if (hasImmediateAction || nowMs - this.lastOnlineInputSendMs >= sendInterval) {
+            this.lastOnlineInputSendMs = nowMs;
+            this.lastSentCharging = this.activeChargeShot;
+            this.lastSentLookYaw = this.cameraRig.yaw;
+            this.lastSentLookPitch = this.cameraRig.pitch;
+            this.lastSentWasMoving = isMoving;
+            this.sendOnlineInput?.(this.buildLocalInput(localP.side, localP.pos));
+          }
         }
       }
+      snap = this.onlineSnapBuffer.sample(nowMs) ?? this.latestSnapshot;
+      this.hudCallbacks.onSnapshot?.(snap, this.localPlayerId);
     }
 
     if (snap) {
@@ -984,9 +1138,9 @@ export class GameApp {
         this.arena.aimReticle.visible = false;
       }
 
-      // Show predicted landing beacon while shuttle flies (highlights cyan when in sweet-spot hitting reach!)
+      // Show predicted landing beacon while shuttle flies (cached per flight — 0% per-frame cost!)
       if (snap.shuttle.active && snap.shuttle.inPlay) {
-        const pred = predictShuttleTrajectory(snap.shuttle, 0.2, 2.5);
+        const pred = this.landingPredCache.predict(snap.shuttle, 0.2, 2.5);
         this.arena.landingMarker.visible = true;
         this.arena.landingMarker.position.set(pred.landingPos.x, 0.012, pred.landingPos.z);
 
@@ -1022,6 +1176,23 @@ export class GameApp {
     }
 
     this.graphics.render();
+    if (this.matchActive && !this.paused && !this.showcaseActive) {
+      this.graphics.sampleFrameForAdaptive(frameMs, dt);
+    }
+    this.hudCallbacks.onFrameRendered?.(
+      frameMs,
+      nowMs,
+      {
+        calls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        quality: this.graphics.quality,
+        resolutionScale: this.graphics.resolutionScale,
+        pixelRatio: this.renderer.getPixelRatio(),
+        interpDelayMs: this.onlineSnapBuffer.interpDelayMs,
+        onlineBufferLen: this.onlineSnapBuffer.bufferLength,
+      },
+      this.isOnlineMode
+    );
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -1033,6 +1204,23 @@ export class GameApp {
     }
     this.audio.unlock();
     this.keys.add(e.code);
+
+    if (e.code === 'Escape') {
+      if (!this.matchActive) return;
+      if (this.replay.active) {
+        this.stopInstantReplay();
+        return;
+      }
+      if (performance.now() - this.lastLockExitMs < 180) return;
+      if (this.latestSnapshot?.phase === 'match_over') return;
+      if (this.isOnlineMode) {
+        this.setOnlineMenuOpen(!this.onlineMenuOpen);
+      } else {
+        this.setPaused(!this.paused);
+      }
+      return;
+    }
+    if (this.onlineMenuOpen) return;
 
     if (e.code === 'Space') {
       e.preventDefault();
@@ -1065,20 +1253,8 @@ export class GameApp {
         if (this.replay.active) this.stopInstantReplay();
         else this.startInstantReplay();
       }
-    } else if (e.code === 'Escape') {
-      if (!this.matchActive) return;
-      if (this.replay.active) {
-        this.stopInstantReplay();
-        return;
-      }
-      if (performance.now() - this.lastLockExitMs < 180) return;
-      if (this.isOnlineMode) {
-        this.toggleOnlineCursor();
-      } else if (this.latestSnapshot?.phase !== 'match_over') {
-        this.setPaused(!this.paused);
-      }
     } else if (e.code === 'Backquote' || e.code === 'KeyM') {
-      if (this.matchActive && this.isOnlineMode) {
+      if (this.matchActive && this.isOnlineMode && !this.onlineMenuOpen) {
         this.toggleOnlineCursor();
       }
     }
@@ -1119,9 +1295,20 @@ export class GameApp {
             this.hudCallbacks.onPauseChange?.(true);
             this.hudCallbacks.onCursorStateChange?.(true, false);
           }
-        } else {
-          this.cursorOpen = true;
-          this.hudCallbacks.onCursorStateChange?.(true, true);
+        } else if (this.isOnlineMode && this.latestSnapshot?.phase !== 'match_over') {
+          if (!this.cursorOpen && !this.onlineMenuOpen) {
+            this.onlineMenuOpen = true;
+            this.cursorOpen = true;
+            this.cancelActiveCharge();
+            this.mouseButtonsDown.clear();
+            this.mouseChordSmash = false;
+            this.mouseChordConsumed = false;
+            this.hudCallbacks.onPauseChange?.(true);
+            this.hudCallbacks.onCursorStateChange?.(true, true);
+          } else {
+            this.cursorOpen = true;
+            this.hudCallbacks.onCursorStateChange?.(true, true);
+          }
         }
       }
     }
@@ -1149,7 +1336,7 @@ export class GameApp {
       return;
     }
     if (e.pointerType === 'touch') return;
-    if (!this.matchActive || this.paused || this.isTouchControlsActive()) return;
+    if (!this.matchActive || this.paused || this.onlineMenuOpen || this.isTouchControlsActive()) return;
 
     if (document.pointerLockElement === this.renderer.domElement) {
       this.cameraRig.addLookDelta(e.movementX, e.movementY);
@@ -1177,7 +1364,7 @@ export class GameApp {
   private onMouseDown = (e: MouseEvent): void => {
     if (this.isTouchControlsActive()) return;
     if (e.target !== this.renderer.domElement) return;
-    if (this.paused) return;
+    if (this.paused || this.onlineMenuOpen) return;
     this.audio.unlock();
 
     // Engage pointer lock for full 360° camera look on click
@@ -1258,6 +1445,13 @@ export class GameApp {
   private onResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.viewportRect = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width || w,
+      height: rect.height || h,
+    };
     this.cameraRig.updateAspect(w / h);
     this.graphics.resize(w, h);
   };

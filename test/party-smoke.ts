@@ -88,8 +88,9 @@ try {
   c1.send(JSON.stringify({ type: 'start_match' }));
   const started = await waitMsg(c1, 'match_started');
   assert.equal(started.format, '2v2');
+  assert.equal(started.playersMeta?.length, 4);
 
-  const snap = await waitMsg(c1, 'match_snapshot');
+  const snap = await waitMsg(c1, 'match_wire_snapshot');
   assert.equal(snap.snapshot.players.length, 4);
 
   console.log('PARTY SERVER SMOKE TEST PASSED:', {

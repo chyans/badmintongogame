@@ -86,8 +86,34 @@ function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(derived, expected);
 }
 
+function hashPasswordAsync(password: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16).toString('hex');
+    crypto.scrypt(password, salt, 64, (err, derived) => {
+      if (err) reject(err);
+      else resolve(`${salt}:${derived.toString('hex')}`);
+    });
+  });
+}
+
+function verifyPasswordAsync(password: string, stored: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const parts = stored.split(':');
+    if (parts.length !== 2) return resolve(false);
+    const [salt, expectedHex] = parts;
+    crypto.scrypt(password, salt, 64, (err, derived) => {
+      if (err) return resolve(false);
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (derived.length !== expected.length) return resolve(false);
+      resolve(crypto.timingSafeEqual(derived, expected));
+    });
+  });
+}
+
 export class AuthStore {
   private db: AuthDatabase;
+  private persistPending = false;
+  private persistRunning = false;
 
   constructor(private dbPath = DB_PATH) {
     this.db = this.load();
@@ -108,17 +134,35 @@ export class AuthStore {
       secret: crypto.randomBytes(32).toString('hex'),
       accounts: [],
     };
-    this.persist(fresh);
+    try {
+      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+      fs.writeFileSync(this.dbPath, JSON.stringify(fresh, null, 2), 'utf8');
+    } catch {
+      // ignore write issues in restricted environments
+    }
     return fresh;
   }
 
   private persist(data: AuthDatabase = this.db): void {
-    try {
-      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
-      fs.writeFileSync(this.dbPath, JSON.stringify(data, null, 2), 'utf8');
-    } catch {
-      // ignore write issues in restricted environments
+    if (data !== this.db) return;
+    this.persistPending = true;
+    if (this.persistRunning) return;
+    void this.flushPersist();
+  }
+
+  private async flushPersist(): Promise<void> {
+    this.persistRunning = true;
+    while (this.persistPending) {
+      this.persistPending = false;
+      try {
+        const snapshot = JSON.stringify(this.db, null, 2);
+        await fs.promises.mkdir(path.dirname(this.dbPath), { recursive: true });
+        await fs.promises.writeFile(this.dbPath, snapshot, 'utf8');
+      } catch {
+        // ignore write issues in restricted environments
+      }
     }
+    this.persistRunning = false;
   }
 
   private toPublic(acc: StoredAccount): UserAccountPublic {
@@ -269,6 +313,101 @@ export class AuthStore {
       (a) => a.email === idLower || a.usernameKey === idLower
     );
     if (!acc || !verifyPassword(input.password, acc.passwordHash)) {
+      return { ok: false, status: 401, error: 'Invalid username/email or password.' };
+    }
+    return {
+      ok: true,
+      token: this.signToken(acc.id),
+      user: this.toPublic(acc),
+    };
+  }
+
+  public async signUpAsync(input: {
+    username: string;
+    email: string;
+    password: string;
+    countryCode?: string;
+    loadout?: Partial<CharacterLoadout>;
+  }): Promise<{ ok: true; token: string; user: UserAccountPublic } | { ok: false; status: number; error: string }> {
+    const uCheck = this.checkUsernameAvailability(input.username);
+    if (!uCheck.available) {
+      const isConflict = uCheck.reason?.includes('already taken');
+      return { ok: false, status: isConflict ? 409 : 400, error: uCheck.reason || 'Invalid username.' };
+    }
+
+    const eCheck = validateEmail(input.email);
+    if (!eCheck.ok) {
+      return { ok: false, status: 400, error: eCheck.error || 'Invalid email.' };
+    }
+    if (this.db.accounts.some((a) => a.email === eCheck.clean)) {
+      return { ok: false, status: 409, error: 'An account with this email already exists.' };
+    }
+
+    if (typeof input.password !== 'string' || input.password.length < 6) {
+      return { ok: false, status: 400, error: 'Password must be at least 6 characters.' };
+    }
+    if (input.password.length > 72) {
+      return { ok: false, status: 400, error: 'Password must be at most 72 characters.' };
+    }
+
+    const code = (input.countryCode || 'INT').trim().toUpperCase();
+    if (!isValidCountryCode(code)) {
+      return { ok: false, status: 400, error: 'Please select a valid country.' };
+    }
+
+    const passwordHash = await hashPasswordAsync(input.password);
+    // Re-check uniqueness after async yield
+    if (
+      this.db.accounts.some(
+        (a) => a.usernameKey === uCheck.clean.toLowerCase() || a.email === eCheck.clean
+      )
+    ) {
+      return { ok: false, status: 409, error: 'Username or email already registered.' };
+    }
+
+    const baseLoadout = defaultLoadoutFor(uCheck.clean, code);
+    const mergedLoadout: CharacterLoadout = {
+      ...baseLoadout,
+      ...(input.loadout ?? {}),
+      displayName: uCheck.clean,
+      countryCode: code,
+      modelUrl: undefined,
+    };
+
+    const acc: StoredAccount = {
+      id: `usr-${crypto.randomUUID()}`,
+      username: uCheck.clean,
+      usernameKey: uCheck.clean.toLowerCase(),
+      email: eCheck.clean,
+      countryCode: code,
+      passwordHash,
+      loadout: mergedLoadout,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.db.accounts.push(acc);
+    this.persist();
+
+    return {
+      ok: true,
+      token: this.signToken(acc.id),
+      user: this.toPublic(acc),
+    };
+  }
+
+  public async signInAsync(input: {
+    identifier: string;
+    password: string;
+  }): Promise<{ ok: true; token: string; user: UserAccountPublic } | { ok: false; status: number; error: string }> {
+    const idClean = normalizeUsername(input.identifier || '');
+    if (!idClean || !input.password) {
+      return { ok: false, status: 400, error: 'Enter your username or email and password.' };
+    }
+    const idLower = idClean.toLowerCase();
+    const acc = this.db.accounts.find(
+      (a) => a.email === idLower || a.usernameKey === idLower
+    );
+    if (!acc || !(await verifyPasswordAsync(input.password, acc.passwordHash))) {
       return { ok: false, status: 401, error: 'Invalid username/email or password.' };
     }
     return {

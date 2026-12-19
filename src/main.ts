@@ -22,6 +22,7 @@ import type { CameraMode } from './engine/CameraRig.ts';
 import { GameApp } from './engine/GameApp.ts';
 import type { GraphicsQuality } from './engine/GraphicsPipeline.ts';
 import { MatchStatsTracker } from './engine/MatchStatsTracker.ts';
+import { PerfMonitor } from './engine/PerfMonitor.ts';
 import type { ReplayStatus } from './engine/ReplaySystem.ts';
 import {
   getPlayerBroadcastBio,
@@ -92,10 +93,39 @@ let lastContextSignature = '';
 let lastScorebugFlagSig = '';
 let lastTeamAName = 'PLAYER 1';
 let lastTeamBName = 'V. AXELSEN AI';
+let hudPrev = {
+  isDoubles: false,
+  format: '',
+  game: '',
+  nameA: '',
+  nameB: '',
+  gamesA: -1,
+  gamesB: -1,
+  servingSide: '',
+  serviceInfo: '',
+  rallyShots: -1,
+  clockSec: -1,
+  badgeKey: '',
+  staminaPctRounded: -1,
+  staminaWidth: '',
+  staminaTier: '',
+  statusText: '',
+  statusTone: '',
+  moveSpeed: '',
+  oppShow: false,
+  oppPct: -1,
+  oppWidth: '',
+  oppTone: '',
+  radarKmh: -1,
+};
 let onlineCursorOpen = false;
 let showControlsGuide = true;
 let touchMode: 'auto' | 'on' | 'off' = 'auto';
 let graphicsQuality: GraphicsQuality = 'high';
+let mpRef: MultiplayerClient | null = null;
+const perfMonitor = new PerfMonitor((enabled) => {
+  mpRef?.subscribePerf(enabled);
+});
 
 const SETTINGS_KEY = 'badminton-go-settings-v1';
 const LEGACY_SETTINGS_KEY = 'apex-shuttle-settings-v1';
@@ -380,8 +410,12 @@ const app = new GameApp($('canvas-root'), {
       closeConfirmDialog();
       const tour = getTournament(activeTournamentId);
       $('pause-mode-tag').textContent = activeParty
-        ? `${tour.name} • ONLINE PARTY`
+        ? `${tour.name} • ONLINE PARTY (LIVE)`
         : `${tour.name} • ${tour.tierBadge}`;
+      $('pause-heading').innerHTML = activeParty
+        ? 'ONLINE MATCH <em class="slash-accent">//</em>'
+        : 'MATCH PAUSED <em class="slash-accent">//</em>';
+      $('btn-pause-menu-label').textContent = activeParty ? 'Forfeit Match' : 'Quit to Main Menu';
       $('btn-pause-restart').classList.toggle('hidden', Boolean(activeParty));
       $('btn-pause-replay').classList.toggle('hidden', Boolean(activeParty) || !app.replay.hasClip());
     }
@@ -407,6 +441,13 @@ const app = new GameApp($('canvas-root'), {
     statsTracker.ingest(snap);
     updateHUD(snap, localPlayerId);
   },
+  onQualityChange: (q) => {
+    graphicsQuality = q;
+    syncGraphicsUI();
+  },
+  onFrameRendered: (frameMs, nowMs, stats, isOnline) => {
+    perfMonitor.recordFrame(frameMs, nowMs, stats, mpRef ? mpRef.getPerfStats() : null, isOnline);
+  },
 });
 
 // Apply persisted settings & Clubhouse athlete preview cleanly on startup
@@ -420,6 +461,8 @@ if (typeof savedCfg.sens === 'number') app.setLookSensitivity(savedCfg.sens);
 if (savedCfg.graphics) {
   graphicsQuality = savedCfg.graphics;
   app.setGraphicsQuality(graphicsQuality);
+} else {
+  graphicsQuality = app.getGraphicsQuality();
 }
 if (savedCfg.tournament) {
   activeTournamentId = savedCfg.tournament;
@@ -530,6 +573,11 @@ prematchOverlay.addEventListener('click', (e) => {
 window.addEventListener(
   'keydown',
   (e) => {
+    if (e.code === 'F3' && perfMonitor.capable) {
+      e.preventDefault();
+      perfMonitor.toggle();
+      return;
+    }
     if (!inMatch) return;
     if (
       e.target instanceof HTMLInputElement ||
@@ -592,7 +640,11 @@ function refreshServerPill(): void {
 const mp = new MultiplayerClient({
   onStatusChange: (connected) => {
     if (!connected) latestRttMs = null;
+    else if (perfMonitor.enabled) mp.subscribePerf(true);
     refreshServerPill();
+  },
+  onServerPerf: (stats) => {
+    perfMonitor.setServerStats(stats);
   },
   onLatencyChange: (rttMs) => {
     latestRttMs = rttMs;
@@ -647,6 +699,7 @@ const mp = new MultiplayerClient({
     app.startPreviewBackground(loadout);
   },
 });
+mpRef = mp;
 
 // Try silent background connection to party server so status pill updates immediately
 void mp.connect().catch(() => {});
@@ -659,6 +712,31 @@ function resetMatchHudTracking(): void {
   lastPressureKey = '';
   lastContextSignature = '';
   lastScorebugFlagSig = '';
+  hudPrev = {
+    isDoubles: false,
+    format: '',
+    game: '',
+    nameA: '',
+    nameB: '',
+    gamesA: -1,
+    gamesB: -1,
+    servingSide: '',
+    serviceInfo: '',
+    rallyShots: -1,
+    clockSec: -1,
+    badgeKey: '',
+    staminaPctRounded: -1,
+    staminaWidth: '',
+    staminaTier: '',
+    statusText: '',
+    statusTone: '',
+    moveSpeed: '',
+    oppShow: false,
+    oppPct: -1,
+    oppWidth: '',
+    oppTone: '',
+    radarKmh: -1,
+  };
   onlineCursorOpen = false;
   $('hud-callout').classList.add('hidden');
   $('hud-major-banner').classList.add('hidden');
@@ -688,11 +766,26 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
   lastTeamAName = nameA;
   lastTeamBName = nameB;
 
-  $('scorebug').classList.toggle('is-doubles', vm.isDoubles);
-  $('hud-format').textContent = vm.categoryLabel;
-  $('hud-game').textContent = vm.gameLabel;
-  $('hud-name-a').textContent = nameA;
-  $('hud-name-b').textContent = nameB;
+  if (hudPrev.isDoubles !== vm.isDoubles) {
+    hudPrev.isDoubles = vm.isDoubles;
+    $('scorebug').classList.toggle('is-doubles', vm.isDoubles);
+  }
+  if (hudPrev.format !== vm.categoryLabel) {
+    hudPrev.format = vm.categoryLabel;
+    $('hud-format').textContent = vm.categoryLabel;
+  }
+  if (hudPrev.game !== vm.gameLabel) {
+    hudPrev.game = vm.gameLabel;
+    $('hud-game').textContent = vm.gameLabel;
+  }
+  if (hudPrev.nameA !== nameA) {
+    hudPrev.nameA = nameA;
+    $('hud-name-a').textContent = nameA;
+  }
+  if (hudPrev.nameB !== nameB) {
+    hudPrev.nameB = nameB;
+    $('hud-name-b').textContent = nameB;
+  }
 
   const flagSig = `${nameA}|${nameB}|${codeA ?? ''}|${codeB ?? ''}|${localSide}`;
   if (flagSig !== lastScorebugFlagSig) {
@@ -711,26 +804,30 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
     }
   }
 
-  $('hud-games-a').textContent = String(vm.gamesA);
-  $('hud-games-b').textContent = String(vm.gamesB);
-  $('hud-games-a').classList.toggle('has-won', vm.gamesA > 0);
-  $('hud-games-b').classList.toggle('has-won', vm.gamesB > 0);
+  if (hudPrev.gamesA !== vm.gamesA || hudPrev.gamesB !== vm.gamesB) {
+    hudPrev.gamesA = vm.gamesA;
+    hudPrev.gamesB = vm.gamesB;
+    $('hud-games-a').textContent = String(vm.gamesA);
+    $('hud-games-b').textContent = String(vm.gamesB);
+    $('hud-games-a').classList.toggle('has-won', vm.gamesA > 0);
+    $('hud-games-b').classList.toggle('has-won', vm.gamesB > 0);
 
-  // Previous completed game score columns (best-of-3 BWF format)
-  for (let idx = 0; idx < 2; idx++) {
-    const col = vm.previousGames[idx];
-    const elA = $(`hud-prev-g${idx + 1}-a`);
-    const elB = $(`hud-prev-g${idx + 1}-b`);
-    if (col) {
-      elA.textContent = String(col.a);
-      elB.textContent = String(col.b);
-      elA.classList.remove('hidden');
-      elB.classList.remove('hidden');
-      elA.classList.toggle('won', col.winner === 'A');
-      elB.classList.toggle('won', col.winner === 'B');
-    } else {
-      elA.classList.add('hidden');
-      elB.classList.add('hidden');
+    // Previous completed game score columns (best-of-3 BWF format)
+    for (let idx = 0; idx < 2; idx++) {
+      const col = vm.previousGames[idx];
+      const elA = $(`hud-prev-g${idx + 1}-a`);
+      const elB = $(`hud-prev-g${idx + 1}-b`);
+      if (col) {
+        elA.textContent = String(col.a);
+        elB.textContent = String(col.b);
+        elA.classList.remove('hidden');
+        elB.classList.remove('hidden');
+        elA.classList.toggle('won', col.winner === 'A');
+        elB.classList.toggle('won', col.winner === 'B');
+      } else {
+        elA.classList.add('hidden');
+        elB.classList.add('hidden');
+      }
     }
   }
 
@@ -747,31 +844,49 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
     lastPtsB = vm.pointsB;
   }
 
-  $('hud-serve-a').classList.toggle('active', vm.servingSide === 'A');
-  $('hud-serve-b').classList.toggle('active', vm.servingSide === 'B');
-  $('hud-row-a').classList.toggle('serving', vm.servingSide === 'A');
-  $('hud-row-b').classList.toggle('serving', vm.servingSide === 'B');
+  if (hudPrev.servingSide !== vm.servingSide) {
+    hudPrev.servingSide = vm.servingSide;
+    $('hud-serve-a').classList.toggle('active', vm.servingSide === 'A');
+    $('hud-serve-b').classList.toggle('active', vm.servingSide === 'B');
+    $('hud-row-a').classList.toggle('serving', vm.servingSide === 'A');
+    $('hud-row-b').classList.toggle('serving', vm.servingSide === 'B');
+  }
 
   const parity =
     (vm.servingSide === 'A' ? vm.pointsA : vm.pointsB) % 2 === 0
       ? 'Even'
       : 'Odd';
   const boxName = score.serviceBox === 'right' ? 'Right' : 'Left';
-  $('hud-service-info').textContent = `${parity} • ${boxName} Service Court`;
-  const rallyNumEl = $('hud-rally-num');
-  if (rallyNumEl) {
-    rallyNumEl.textContent = String(snap.rallyShots);
-  } else {
-    $('hud-rally-count').textContent = `RALLY ${snap.rallyShots}`;
+  const serviceText = `${parity} • ${boxName} Service Court`;
+  if (hudPrev.serviceInfo !== serviceText) {
+    hudPrev.serviceInfo = serviceText;
+    $('hud-service-info').textContent = serviceText;
   }
-  $('hud-match-clock').textContent = formatClock(snap.time);
+  if (hudPrev.rallyShots !== snap.rallyShots) {
+    hudPrev.rallyShots = snap.rallyShots;
+    const rallyNumEl = $('hud-rally-num');
+    if (rallyNumEl) {
+      rallyNumEl.textContent = String(snap.rallyShots);
+    } else {
+      $('hud-rally-count').textContent = `RALLY ${snap.rallyShots}`;
+    }
+  }
+  const clockSec = Math.max(0, Math.floor(snap.time));
+  if (hudPrev.clockSec !== clockSec) {
+    hudPrev.clockSec = clockSec;
+    $('hud-match-clock').textContent = formatClock(clockSec);
+  }
 
   // Match Status Badge & Real Game Point / Match Point Detection
   const { pressure } = vm;
-  const badgeEl = $('hud-match-badge');
-  const badgeTextEl = $('hud-match-badge-text') ?? badgeEl;
-  badgeTextEl.textContent = vm.badgeText;
-  badgeEl.className = `sb-status-badge tone-${vm.badgeTone}`;
+  const badgeKey = `${vm.badgeText}|${vm.badgeTone}`;
+  if (hudPrev.badgeKey !== badgeKey) {
+    hudPrev.badgeKey = badgeKey;
+    const badgeEl = $('hud-match-badge');
+    const badgeTextEl = $('hud-match-badge-text') ?? badgeEl;
+    badgeTextEl.textContent = vm.badgeText;
+    badgeEl.className = `sb-status-badge tone-${vm.badgeTone}`;
+  }
 
   // Trigger a single competitive banner when entering Game Point or Match Point on pre_serve
   if (snap.phase === 'pre_serve' && pressure.kind !== 'none') {
@@ -798,9 +913,16 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
   if (localP) {
     const pct = Math.max(0, Math.min(100, (localP.stamina / STAMINA_CONFIG.MAX) * 100));
     const pctRounded = Math.round(pct);
+    const widthStr = `${pct.toFixed(1)}%`;
     const fillEl = $('hud-stamina-fill');
-    fillEl.style.width = `${pct}%`;
-    $('hud-stamina-pct').textContent = `${pctRounded}%`;
+    if (hudPrev.staminaWidth !== widthStr) {
+      hudPrev.staminaWidth = widthStr;
+      fillEl.style.width = widthStr;
+    }
+    if (hudPrev.staminaPctRounded !== pctRounded) {
+      hudPrev.staminaPctRounded = pctRounded;
+      $('hud-stamina-pct').textContent = `${pctRounded}%`;
+    }
 
     const tierClass =
       (localP.fatigueTimer > 0 && localP.diveTimer <= 0) || pct < 25
@@ -808,7 +930,10 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
         : pct < 75
         ? 'warn'
         : 'ok';
-    fillEl.className = `stamina-fill ${tierClass}`;
+    if (hudPrev.staminaTier !== tierClass) {
+      hudPrev.staminaTier = tierClass;
+      fillEl.className = `stamina-fill ${tierClass}`;
+    }
 
     let statusText = 'FRESH';
     let statusTone: 'ok' | 'warn' | 'crit' | 'action' = tierClass;
@@ -835,12 +960,23 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
       statusText = 'NORMAL';
     }
 
-    const statusEl = $('hud-status-pill');
-    statusEl.textContent = statusText;
-    statusEl.className = `tel-state ${statusTone}`;
+    if (hudPrev.statusText !== statusText || hudPrev.statusTone !== statusTone) {
+      const statusEl = $('hud-status-pill');
+      if (hudPrev.statusText !== statusText) {
+        hudPrev.statusText = statusText;
+        statusEl.textContent = statusText;
+      }
+      if (hudPrev.statusTone !== statusTone) {
+        hudPrev.statusTone = statusTone;
+        statusEl.className = `tel-state ${statusTone}`;
+      }
+    }
 
-    const moveSpd = Math.hypot(localP.vel.x, localP.vel.z);
-    $('hud-move-speed').textContent = `${moveSpd.toFixed(1)} m/s`;
+    const moveSpd = `${Math.hypot(localP.vel.x, localP.vel.z).toFixed(1)} m/s`;
+    if (hudPrev.moveSpeed !== moveSpd) {
+      hudPrev.moveSpeed = moveSpd;
+      $('hud-move-speed').textContent = moveSpd;
+    }
 
     // 2B. CHARACTER-ANCHORED VERTICAL SHOT POWER METER (Appears While Charging / Brief Release Feedback)
     const meterEl = $('power-meter-hud');
@@ -914,18 +1050,36 @@ function updateHUD(snap: MatchSnapshot, localPlayerId: string): void {
   const oppSide = localSide === 'A' ? 'B' : 'A';
   const oppPlayers = snap.players.filter((p) => p.side === oppSide);
   const showOppStamina = !activeParty && oppPlayers.length > 0;
-  oppStWrap.classList.toggle('hidden', !showOppStamina);
+  if (hudPrev.oppShow !== showOppStamina) {
+    hudPrev.oppShow = showOppStamina;
+    oppStWrap.classList.toggle('hidden', !showOppStamina);
+  }
   if (showOppStamina) {
     const avgOppStamina =
       oppPlayers.reduce((sum, op) => sum + op.stamina, 0) / oppPlayers.length;
     const oppPct = Math.max(0, Math.min(100, (avgOppStamina / STAMINA_CONFIG.MAX) * 100));
+    const oppPctRound = Math.round(oppPct);
+    const oppWidth = `${oppPct.toFixed(1)}%`;
+    const oppTone = oppPct < 25 ? 'crit' : oppPct < 60 ? 'warn' : 'ok';
     const oppFill = $('hud-opp-stamina-fill');
-    oppFill.style.width = `${oppPct}%`;
-    oppFill.className = `opp-st-fill ${oppPct < 25 ? 'crit' : oppPct < 60 ? 'warn' : 'ok'}`;
-    $('hud-opp-stamina-pct').textContent = `${Math.round(oppPct)}%`;
+    if (hudPrev.oppWidth !== oppWidth) {
+      hudPrev.oppWidth = oppWidth;
+      oppFill.style.width = oppWidth;
+    }
+    if (hudPrev.oppTone !== oppTone) {
+      hudPrev.oppTone = oppTone;
+      oppFill.className = `opp-st-fill ${oppTone}`;
+    }
+    if (hudPrev.oppPct !== oppPctRound) {
+      hudPrev.oppPct = oppPctRound;
+      $('hud-opp-stamina-pct').textContent = `${oppPctRound}%`;
+    }
   }
 
-  $('hud-speed-radar').textContent = `${snap.shuttle.lastHitSpeedKmh} km/h`;
+  if (hudPrev.radarKmh !== snap.shuttle.lastHitSpeedKmh) {
+    hudPrev.radarKmh = snap.shuttle.lastHitSpeedKmh;
+    $('hud-speed-radar').textContent = `${snap.shuttle.lastHitSpeedKmh} km/h`;
+  }
 
   // 3. CONTEXTUAL TOP-CENTER INSTRUCTION BANNER (State-Aware!)
   const isTouch = app.isTouchControlsActive();
@@ -1324,11 +1478,24 @@ pauseConfirmDialog.addEventListener('click', (e) => {
   if (e.target === pauseConfirmDialog) closeConfirmDialog();
 });
 
+const mobileMenuBtn = document.getElementById('btn-mobile-menu');
+if (mobileMenuBtn) {
+  mobileMenuBtn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+  });
+  mobileMenuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!inMatch || !matchOverModal.classList.contains('hidden')) return;
+    dismissPreMatchIntro();
+    if (skillsModalOpen) closeSkillsModal();
+    app.setPaused(true);
+  });
+}
+
 $('btn-resume').addEventListener('click', () => {
   closeConfirmDialog();
   if (activeParty) {
-    pauseModal.classList.add('hidden');
-    app.lockCameraCursor();
+    app.setOnlineMenuOpen(false);
   } else {
     app.setPaused(false);
   }
@@ -1343,11 +1510,22 @@ $('btn-pause-restart').addEventListener('click', () => {
   );
 });
 $('btn-pause-menu').addEventListener('click', () => {
+  if (activeParty) {
+    openConfirmDialog(
+      'FORFEIT ONLINE MATCH?',
+      'Forfeiting will end the match immediately and count as a defeat for your team.',
+      'Forfeit & Lose',
+      true,
+      () => {
+        app.setOnlineMenuOpen(false);
+        mp.forfeitMatch();
+      }
+    );
+    return;
+  }
   openConfirmDialog(
     'QUIT TO MAIN MENU?',
-    activeParty
-      ? 'Leave this active match and return to the main menu?'
-      : 'Abandon the current match and return to the main menu?',
+    'Abandon the current match and return to the main menu?',
     'Quit Match',
     true,
     exitToMenu
@@ -1359,6 +1537,7 @@ $('btn-over-menu').addEventListener('click', exitToMenu);
 function syncTouchControlsUI(): void {
   app.setTouchMode(touchMode, inMatch);
   const active = app.isTouchControlsActive();
+  hud.classList.toggle('touch-active', active);
   $('controls-card').classList.toggle('hidden', active || !showControlsGuide);
   $('set-touch-mode')
     .querySelectorAll<HTMLButtonElement>('.seg')
@@ -1437,8 +1616,8 @@ $('btn-audio-reverb-setting').addEventListener('click', () => {
 const GRAPHICS_DESC: Record<GraphicsQuality, string> = {
   low: 'Performance Mode • 1x DPR • Shadows Off • Lightweight IBL',
   medium: 'Balanced • 1K Soft Shadows • Native MSAA • Stadium IBL',
-  high: '2K Soft Shadows • 4x MSAA • Stadium IBL • Selective Bloom',
-  ultra: '4K Soft Shadows • Full Native DPR • 4x MSAA • 16x Anisotropy • HDR Bloom',
+  high: '1.5K Soft Shadows • 2x MSAA • Half-Res Bloom • Adaptive Guard',
+  ultra: '2K Soft Shadows • Native DPR • 4x MSAA • 16x Anisotropy • HDR Bloom',
 };
 
 function syncGraphicsUI(): void {

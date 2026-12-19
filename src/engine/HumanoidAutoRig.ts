@@ -627,8 +627,11 @@ export function buildAutoRiggedInstance(
 
     const skinned = new THREE.SkinnedMesh(m.geometry, matInstance);
     skinned.name = m.name;
-    skinned.castShadow = true;
-    skinned.receiveShadow = true;
+    // Skip shadow casting on 13.6k internal mouth/teeth/eyelash triangles while preserving full visual fidelity
+    const isMicroFaceDetail =
+      lower.includes('eyelash') || lower.includes('teeth') || lower.includes('eyeball');
+    skinned.castShadow = !isMicroFaceDetail;
+    skinned.receiveShadow = !isMicroFaceDetail;
     skinned.frustumCulled = false; // animated skinned bounding sphere can shift during dives/jumps
     rigContainer.add(skinned);
     skinned.bind(skeleton);

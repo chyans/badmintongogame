@@ -18,10 +18,11 @@ export interface ReplayStatus {
  * without altering gameplay physics or delaying normal play.
  */
 export class ReplaySystem {
-  private readonly maxFrames = 390; // ~6.5s at 60fps
+  private readonly maxFrames = 195; // ~6.5s at 30Hz (half memory & GC vs 60Hz deep cloning)
   private liveBuffer: MatchSnapshot[] = [];
   private clip: MatchSnapshot[] = [];
   private clipLabel = 'INSTANT REPLAY';
+  private recordTickToggle = false;
 
   public active = false;
   public playing = true;
@@ -37,6 +38,7 @@ export class ReplaySystem {
     this.playing = true;
     this.frameCursor = 0;
     this.lastPointEventId = -1;
+    this.recordTickToggle = false;
   }
 
   private cloneSnapshotLight(snap: MatchSnapshot): MatchSnapshot {
@@ -66,28 +68,35 @@ export class ReplaySystem {
   public record(snap: MatchSnapshot): string | null {
     if (this.active) return null;
 
-    if (snap.phase === 'pre_serve' && this.liveBuffer.length > 0 && snap.rallyShots === 0) {
-      // Keep only the last 30 pre-serve frames so clips start right around serve/rally action
-      if (this.liveBuffer.length > 30) {
-        this.liveBuffer = this.liveBuffer.slice(-30);
-      }
-    }
-
-    this.liveBuffer.push(this.cloneSnapshotLight(snap));
-    if (this.liveBuffer.length > this.maxFrames) {
-      this.liveBuffer.shift();
+    if (snap.phase === 'pre_serve' && this.liveBuffer.length > 15 && snap.rallyShots === 0) {
+      // Keep only the last 15 pre-serve frames (~0.5s) so clips start right around serve action
+      this.liveBuffer = this.liveBuffer.slice(-15);
     }
 
     const ev = snap.lastEvent;
-    if (
-      ev &&
-      ev.id !== this.lastPointEventId &&
-      (ev.type === 'in' || ev.type === 'out' || ev.type === 'fault' || ev.type === 'game_won' || ev.type === 'match_won')
-    ) {
+    const isPointEnd =
+      Boolean(ev && ev.id !== this.lastPointEventId) &&
+      (ev?.type === 'in' ||
+        ev?.type === 'out' ||
+        ev?.type === 'fault' ||
+        ev?.type === 'game_won' ||
+        ev?.type === 'match_won');
+
+    // Record at 30Hz (plus always capture point-ending event frames)
+    this.recordTickToggle = !this.recordTickToggle;
+    if (this.recordTickToggle || isPointEnd) {
+      this.liveBuffer.push(this.cloneSnapshotLight(snap));
+      if (this.liveBuffer.length > this.maxFrames + 30) {
+        // Trim in batches of 30 instead of O(N) shift() every single frame!
+        this.liveBuffer = this.liveBuffer.slice(-this.maxFrames);
+      }
+    }
+
+    if (ev && isPointEnd) {
       this.lastPointEventId = ev.id;
-      if (this.liveBuffer.length >= 25) {
+      if (this.liveBuffer.length >= 14) {
         // Freeze the last ~4.5 seconds of action as the replayable clip
-        this.clip = this.liveBuffer.slice(-270);
+        this.clip = this.liveBuffer.slice(-135);
         const topSpd = Math.max(...this.clip.map((f) => f.shuttle.lastHitSpeedKmh));
         const isHighlight =
           ev.type === 'game_won' ||
@@ -111,7 +120,7 @@ export class ReplaySystem {
   }
 
   public hasClip(): boolean {
-    return this.clip.length >= 25;
+    return this.clip.length >= 14;
   }
 
   public start(): boolean {
@@ -149,7 +158,7 @@ export class ReplaySystem {
   public step(dt: number): MatchSnapshot | null {
     if (!this.active || this.clip.length === 0) return null;
     if (this.playing) {
-      this.frameCursor += dt * 60 * this.speed;
+      this.frameCursor += dt * 30 * this.speed;
       if (this.frameCursor >= this.clip.length - 1) {
         this.frameCursor = 0; // loop smoothly until user clicks Return to Live
       }

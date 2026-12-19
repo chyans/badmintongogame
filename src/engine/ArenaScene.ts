@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { COURT } from '@shared/constants.ts';
 import { netHeightAtX } from '@shared/physics.ts';
 import type { MatchSnapshot, Vec3 } from '@shared/types.ts';
@@ -643,6 +644,102 @@ export class ArenaScene {
     this.buildCourtEquipment();
     this.buildStadiumSeating();
     this.buildMarkers();
+    this.batchStaticArenaGeometry();
+  }
+
+  private batchStaticArenaGeometry(): void {
+    this.scene.updateMatrixWorld(true);
+
+    const hasNoMergeAncestor = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (cur.userData?.noMerge) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const buckets = new Map<
+      string,
+      {
+        mat: THREE.Material;
+        castShadow: boolean;
+        receiveShadow: boolean;
+        geos: THREE.BufferGeometry[];
+        meshes: THREE.Mesh[];
+      }
+    >();
+
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (
+        !mesh.isMesh ||
+        (mesh as THREE.InstancedMesh).isInstancedMesh ||
+        (mesh as THREE.SkinnedMesh).isSkinnedMesh
+      ) {
+        return;
+      }
+      if (hasNoMergeAncestor(mesh)) return;
+      if (Array.isArray(mesh.material)) return;
+
+      const mat = mesh.material;
+      const key = `${mat.id}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = {
+          mat,
+          castShadow: mesh.castShadow,
+          receiveShadow: mesh.receiveShadow,
+          geos: [],
+          meshes: [],
+        };
+        buckets.set(key, bucket);
+      }
+      const cloned = mesh.geometry.clone();
+      cloned.applyMatrix4(mesh.matrixWorld);
+      bucket.geos.push(cloned);
+      bucket.meshes.push(mesh);
+    });
+
+    for (const bucket of buckets.values()) {
+      if (bucket.meshes.length < 2) {
+        bucket.geos.forEach((g) => g.dispose());
+        if (bucket.meshes[0]) {
+          bucket.meshes[0].matrixAutoUpdate = false;
+          bucket.meshes[0].updateMatrix();
+        }
+        continue;
+      }
+      // Ensure uniform indexed vs non-indexed format inside the bucket before merging
+      const allIndexed = bucket.geos.every((g) => g.index !== null);
+      const normGeos = allIndexed
+        ? bucket.geos
+        : bucket.geos.map((g) => (g.index ? g.toNonIndexed() : g));
+
+      const merged = mergeGeometries(normGeos, false);
+      normGeos.forEach((g) => g.dispose());
+      bucket.geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+
+      for (const oldMesh of bucket.meshes) {
+        oldMesh.parent?.remove(oldMesh);
+        oldMesh.geometry.dispose();
+      }
+      const mergedMesh = new THREE.Mesh(merged, bucket.mat);
+      mergedMesh.castShadow = bucket.castShadow;
+      mergedMesh.receiveShadow = bucket.receiveShadow;
+      mergedMesh.matrixAutoUpdate = false;
+      mergedMesh.updateMatrix();
+      this.scene.add(mergedMesh);
+    }
+
+    // Freeze static transforms ONLY on static arena meshes (keep officials, crowd, net & markers dynamic!)
+    this.scene.traverse((obj) => {
+      if (obj === this.scene || hasNoMergeAncestor(obj)) return;
+      if ((obj as THREE.Light).isLight) return;
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+    });
   }
 
   private buildLighting(): void {
@@ -717,11 +814,19 @@ export class ArenaScene {
       [-4.8, 5.8],
       [4.8, 5.8],
     ];
+    const beamGeos: THREE.BufferGeometry[] = [];
     for (const [bx, bz] of beamOffsets) {
-      const cone = new THREE.Mesh(beamGeo, beamMat);
-      cone.position.set(bx, 6.1, bz);
-      this.lightBeams.add(cone);
+      const g = beamGeo.clone();
+      g.translate(bx, 6.1, bz);
+      beamGeos.push(g);
     }
+    beamGeo.dispose();
+    const mergedBeams = mergeGeometries(beamGeos, false);
+    beamGeos.forEach((g) => g.dispose());
+    if (mergedBeams) {
+      this.lightBeams.add(new THREE.Mesh(mergedBeams, beamMat));
+    }
+    this.lightBeams.userData.noMerge = true;
     this.scene.add(this.lightBeams);
   }
 
@@ -730,7 +835,7 @@ export class ArenaScene {
     this.keyLight.castShadow = quality !== 'low';
 
     const shadowRes =
-      quality === 'ultra' ? 4096 : quality === 'high' ? 2048 : 1024;
+      quality === 'ultra' ? 2048 : quality === 'high' ? 1536 : 1024;
     if (
       quality !== 'low' &&
       this.keyLight.shadow.mapSize.width !== shadowRes
@@ -752,12 +857,10 @@ export class ArenaScene {
     // Natural warm oak/maple arena sports walkway flooring
     const woodTex = createHardwoodTexture();
     this.managedTextures.push(woodTex);
-    const woodMat = new THREE.MeshPhysicalMaterial({
+    const woodMat = new THREE.MeshStandardMaterial({
       map: woodTex,
       roughness: 0.56,
       metalness: 0.02,
-      clearcoat: 0.08,
-      clearcoatRoughness: 0.50,
       envMapIntensity: 0.48,
     });
     const hallFloor = new THREE.Mesh(new THREE.PlaneGeometry(46, 56), woodMat);
@@ -825,7 +928,7 @@ export class ArenaScene {
     this.ledRibbonTex = createRibbonTexture();
     const ribbonMat = new THREE.MeshBasicMaterial({ map: this.ledRibbonTex, color: '#8a92a0' });
     this.ledRibbonMat = ribbonMat;
-    const glassBalMat = new THREE.MeshPhysicalMaterial({
+    const glassBalMat = new THREE.MeshStandardMaterial({
       color: '#465264',
       transparent: true,
       opacity: 0.16,
@@ -1208,6 +1311,7 @@ export class ArenaScene {
 
   private buildNet(): void {
     this.netGroup = new THREE.Group();
+    this.netGroup.userData.noMerge = true;
     this.scene.add(this.netGroup);
 
     const postMat = new THREE.MeshStandardMaterial({
@@ -1390,12 +1494,14 @@ export class ArenaScene {
       const face = new THREE.Mesh(panelGeo, mat);
       face.position.set(0, 0.35, 0.026);
       face.receiveShadow = true;
+      face.userData.noMerge = true;
       slantPivot.add(face);
 
       // Clean rear printed finish so side/reverse cameras never see raw untextured grey boxes
       const backFace = new THREE.Mesh(panelGeo, mat);
       backFace.position.set(0, 0.35, -0.026);
       backFace.rotation.y = Math.PI;
+      backFace.userData.noMerge = true;
       slantPivot.add(backFace);
 
       grp.add(slantPivot);
@@ -1944,7 +2050,7 @@ export class ArenaScene {
     const stairMat = new THREE.MeshStandardMaterial({ color: '#171b23', roughness: 0.90 });
     const nosingMat = new THREE.MeshBasicMaterial({ color: '#323844' });
     const railMat = new THREE.MeshStandardMaterial({ color: '#353c48', metalness: 0.52, roughness: 0.48 });
-    const frontGlassMat = new THREE.MeshPhysicalMaterial({
+    const frontGlassMat = new THREE.MeshStandardMaterial({
       color: '#525e70',
       transparent: true,
       opacity: 0.14,
@@ -2164,9 +2270,11 @@ export class ArenaScene {
     this.aimReticle = new THREE.Mesh(aimGeo, aimMat);
     this.aimReticle.rotation.x = -Math.PI / 2;
     this.aimReticle.position.set(0, 0.01, 4);
+    this.aimReticle.userData.noMerge = true;
     this.scene.add(this.aimReticle);
 
     this.landingMarker = new THREE.Group();
+    this.landingMarker.userData.noMerge = true;
     this.landingOuterMat = new THREE.MeshBasicMaterial({
       color: '#facc15',
       transparent: true,

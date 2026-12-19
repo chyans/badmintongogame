@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import { RACKET_CATALOG } from '../shared/constants.ts';
 import { getCountryByCode } from '../shared/countries.ts';
@@ -15,8 +17,13 @@ import type {
   CharacterLoadout,
   ClientToServerMessage,
   MatchFormat,
+  MatchSnapshot,
+  MatchWirePlayer,
+  MatchWireSnapshot,
   PartyMember,
   PartyState,
+  PlayerWireMeta,
+  ServerPerfStats,
   ServerToClientMessage,
   TeamSide,
 } from '../shared/types.ts';
@@ -42,10 +49,18 @@ interface PartyRoom {
   members: Map<string, PartyMember>;
   engine: BadmintonMatchEngine | null;
   loopHandle: ReturnType<typeof setInterval> | null;
+  actualTickHz: number;
 }
 
 const clients = new Map<string, ConnectedClient>();
 const parties = new Map<string, PartyRoom>();
+const perfSubscribers = new Set<string>();
+const loopDelayMonitor = monitorEventLoopDelay({ resolution: 20 });
+loopDelayMonitor.enable();
+let perfMsgsIn = 0;
+let perfMsgsOut = 0;
+let prevCpuUsage = process.cpuUsage();
+let prevPerfSampleMs = Date.now();
 
 let nextClientSeq = 1;
 
@@ -86,9 +101,114 @@ export function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined, fall
   };
 }
 
+function sendRaw(ws: WebSocket, json: string): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(json);
+    perfMsgsOut += 1;
+  }
+}
+
 function send(ws: WebSocket, msg: ServerToClientMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
+    perfMsgsOut += 1;
+  }
+}
+
+const q4 = (n: number): number => Math.round(n * 10000) / 10000;
+
+function serializeWireSnapshot(
+  snap: MatchSnapshot,
+  viewerSide: TeamSide | undefined,
+  serverTimeMs: number
+): MatchWireSnapshot {
+  const players: MatchWirePlayer[] = snap.players.map((p) => {
+    const hideOppSecret = Boolean(viewerSide && p.side !== viewerSide);
+    return {
+      id: p.id,
+      pos: { x: q4(p.pos.x), y: q4(p.pos.y), z: q4(p.pos.z) },
+      vel: { x: q4(p.vel.x), y: q4(p.vel.y), z: q4(p.vel.z) },
+      facingYaw: q4(p.facingYaw),
+      stamina: hideOppSecret ? 100 : q4(p.stamina),
+      staminaTier: hideOppSecret ? 'fresh' : p.staminaTier,
+      grounded: p.grounded,
+      chargeActive: hideOppSecret ? false : p.chargeActive,
+      chargeShotType: hideOppSecret ? null : p.chargeShotType,
+      chargeHoldTime: hideOppSecret ? 0 : q4(p.chargeHoldTime),
+      chargeLevel: hideOppSecret ? 0 : q4(p.chargeLevel),
+      chargeZone: hideOppSecret ? 'low' : p.chargeZone,
+      lastReleaseCharge: q4(p.lastReleaseCharge),
+      lastReleaseZone: p.lastReleaseZone,
+      lastReleaseShotType: p.lastReleaseShotType,
+      lastReleasePerfect: p.lastReleasePerfect,
+      lastReleaseTimer: hideOppSecret ? 0 : q4(p.lastReleaseTimer),
+      splitStepTimer: q4(p.splitStepTimer),
+      splitStepBoostTimer: q4(p.splitStepBoostTimer),
+      splitStepCooldown: q4(p.splitStepCooldown),
+      lungeTimer: q4(p.lungeTimer),
+      diveTimer: q4(p.diveTimer),
+      diveCooldown: q4(p.diveCooldown),
+      fatigueTimer: q4(p.fatigueTimer),
+      swingTimer: q4(p.swingTimer),
+      swingDuration: q4(p.swingDuration),
+      swingKind: p.swingKind,
+      swingHand: p.swingHand,
+      swingTarget: { x: q4(p.swingTarget.x), y: q4(p.swingTarget.y), z: q4(p.swingTarget.z) },
+      animState: p.animState,
+      animTime: q4(p.animTime),
+      doublesBox: p.doublesBox,
+    };
+  });
+
+  return {
+    tick: snap.tick,
+    time: q4(snap.time),
+    serverTimeMs,
+    format: snap.format,
+    phase: snap.phase,
+    phaseTimer: q4(snap.phaseTimer),
+    rallyShots: snap.rallyShots,
+    longestRally: snap.longestRally,
+    fastestSmashKmh: snap.fastestSmashKmh,
+    players,
+    shuttle: {
+      ...snap.shuttle,
+      pos: { x: q4(snap.shuttle.pos.x), y: q4(snap.shuttle.pos.y), z: q4(snap.shuttle.pos.z) },
+      vel: { x: q4(snap.shuttle.vel.x), y: q4(snap.shuttle.vel.y), z: q4(snap.shuttle.vel.z) },
+      dir: { x: q4(snap.shuttle.dir.x), y: q4(snap.shuttle.dir.y), z: q4(snap.shuttle.dir.z) },
+      timeSinceHit: q4(snap.shuttle.timeSinceHit),
+      tumbleSpin: q4(snap.shuttle.tumbleSpin),
+    },
+    score: snap.score,
+    lastEvent: snap.lastEvent,
+  };
+}
+
+function broadcastRoomWireSnapshot(room: PartyRoom, snap: MatchSnapshot): void {
+  const serverTimeMs = Date.now();
+  // Encode at most 2 JSON strings per tick (Team A view + Team B view) instead of N per-client copies!
+  let encodedA: string | null = null;
+  let encodedB: string | null = null;
+  for (const [memberId, member] of room.members.entries()) {
+    const c = clients.get(memberId);
+    if (!c || c.ws.readyState !== WebSocket.OPEN) continue;
+    if (member.side === 'A') {
+      if (!encodedA) {
+        encodedA = JSON.stringify({
+          type: 'match_wire_snapshot',
+          snapshot: serializeWireSnapshot(snap, 'A', serverTimeMs),
+        } satisfies ServerToClientMessage);
+      }
+      sendRaw(c.ws, encodedA);
+    } else {
+      if (!encodedB) {
+        encodedB = JSON.stringify({
+          type: 'match_wire_snapshot',
+          snapshot: serializeWireSnapshot(snap, 'B', serverTimeMs),
+        } satisfies ServerToClientMessage);
+      }
+      sendRaw(c.ws, encodedB);
+    }
   }
 }
 
@@ -115,11 +235,16 @@ function broadcastParty(room: PartyRoom): void {
   }
 }
 
-function stopRoomMatch(room: PartyRoom): void {
+function stopRoomLoopOnly(room: PartyRoom): void {
   if (room.loopHandle) {
     clearInterval(room.loopHandle);
     room.loopHandle = null;
   }
+  room.actualTickHz = 0;
+}
+
+function stopRoomMatch(room: PartyRoom): void {
+  stopRoomLoopOnly(room);
   room.engine = null;
 }
 
@@ -239,6 +364,16 @@ function startRoomMatch(room: PartyRoom): string | null {
   stopRoomMatch(room);
   room.engine = new BadmintonMatchEngine(room.format, slots);
 
+  const playersMeta: PlayerWireMeta[] = room.engine.players.map((p) => ({
+    id: p.id,
+    name: p.name,
+    side: p.side,
+    slotIndex: p.slotIndex,
+    isAI: p.isAI,
+    difficulty: p.difficulty,
+    loadout: p.loadout,
+  }));
+
   for (const memberId of room.members.keys()) {
     const c = clients.get(memberId);
     if (c) {
@@ -246,59 +381,75 @@ function startRoomMatch(room: PartyRoom): string | null {
         type: 'match_started',
         format: room.format,
         localPlayerId: memberId,
+        playersMeta,
       });
     }
   }
   broadcastParty(room);
 
+  // Send initial frame immediately so clients don't wait 33ms for tick 2
+  broadcastRoomWireSnapshot(room, room.engine.getSnapshot());
+
   let stepCount = 0;
-  let lastBroadcastEventId = -1;
+  let lastBroadcastEventId = room.engine.lastEvent?.id ?? -1;
   const tickRateHz = 60;
   const dt = 1 / tickRateHz;
+  const FIXED_STEP_NS = 16_666_667n;
+  let prevNs = process.hrtime.bigint();
+  let accumNs = 0n;
+  let tickRateWindowCount = 0;
+  let tickRateWindowStartMs = Date.now();
+  room.actualTickHz = tickRateHz;
 
   room.loopHandle = setInterval(() => {
     if (!room.engine) return;
-    room.engine.step(dt);
-    stepCount += 1;
-    const curEventId = room.engine.lastEvent?.id ?? -1;
-    const hasNewEvent = curEventId !== lastBroadcastEventId;
-    // Broadcast smooth 30Hz snapshots + immediate frame on any new match event (hit, call, score, game/match end)
-    if (stepCount % 2 === 0 || hasNewEvent) {
-      lastBroadcastEventId = curEventId;
-      const snap = room.engine.getSnapshot();
-      for (const memberId of room.members.keys()) {
-        const c = clients.get(memberId);
-        if (!c) continue;
-        const viewer = snap.players.find((p) => p.id === memberId);
-        const viewerSide = viewer?.side;
-        // Competitive multiplayer privacy: do not leak opposing players' live stamina or active charge meter
-        const filteredSnap = {
-          ...snap,
-          players: snap.players.map((p) =>
-            viewerSide && p.side !== viewerSide
-              ? {
-                  ...p,
-                  stamina: 100,
-                  staminaTier: 'fresh' as const,
-                  chargeActive: false,
-                  chargeShotType: null,
-                  chargeLevel: 0,
-                  lastReleaseTimer: 0,
-                }
-              : p
-          ),
-        };
-        const msg: ServerToClientMessage = {
-          type: 'match_snapshot',
-          snapshot: filteredSnap,
-        };
-        send(c.ws, msg);
+    const nowNs = process.hrtime.bigint();
+    let elapsedNs = nowNs - prevNs;
+    prevNs = nowNs;
+    // Cap catch-up delta to 100ms to prevent spiral of death after host sleep
+    if (elapsedNs > 100_000_000n) elapsedNs = 100_000_000n;
+    accumNs += elapsedNs;
+
+    let stepsThisWake = 0;
+    let mustBroadcast = false;
+    while (accumNs >= FIXED_STEP_NS && stepsThisWake < 4) {
+      accumNs -= FIXED_STEP_NS;
+      stepsThisWake += 1;
+      room.engine.step(dt);
+      stepCount += 1;
+      tickRateWindowCount += 1;
+
+      const curEventId = room.engine.lastEvent?.id ?? -1;
+      if (curEventId !== lastBroadcastEventId) {
+        lastBroadcastEventId = curEventId;
+        mustBroadcast = true;
       }
+      if (stepCount % 2 === 0 || room.engine.phase === 'match_over') {
+        mustBroadcast = true;
+      }
+      if (room.engine.phase === 'match_over') break;
     }
-  }, 1000 / tickRateHz);
+
+    const nowMs = Date.now();
+    if (nowMs - tickRateWindowStartMs >= 1000) {
+      const elapsedSec = (nowMs - tickRateWindowStartMs) / 1000;
+      room.actualTickHz = Math.round((tickRateWindowCount / Math.max(0.1, elapsedSec)) * 10) / 10;
+      tickRateWindowCount = 0;
+      tickRateWindowStartMs = nowMs;
+    }
+
+    if (mustBroadcast) {
+      broadcastRoomWireSnapshot(room, room.engine.getSnapshot());
+    }
+    if (room.engine.phase === 'match_over') {
+      stopRoomLoopOnly(room);
+    }
+  }, 8);
 
   return null;
 }
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.css', '.json', '.svg', '.glb', '.gltf']);
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, {
@@ -327,7 +478,12 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
-function tryServeDistFile(urlPath: string, res: http.ServerResponse): boolean {
+function tryServeDistFile(
+  urlPath: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  headOnly = false
+): boolean {
   if (!fs.existsSync(DIST_DIR)) return false;
   const decoded = decodeURIComponent(urlPath.split('?')[0]);
   const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
@@ -353,11 +509,31 @@ function tryServeDistFile(urlPath: string, res: http.ServerResponse): boolean {
       ? 'public, max-age=31536000, immutable'
       : 'public, max-age=86400';
 
-  res.writeHead(200, {
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  const shouldGzip = COMPRESSIBLE_EXTS.has(ext) && /\bgzip\b/i.test(acceptEnc);
+
+  const headers: Record<string, string | number> = {
     'Content-Type': mime,
     'Cache-Control': cacheControl,
-  });
-  fs.createReadStream(filePath).pipe(res);
+    Vary: 'Accept-Encoding',
+  };
+  if (shouldGzip) {
+    headers['Content-Encoding'] = 'gzip';
+  } else {
+    headers['Content-Length'] = fs.statSync(filePath).size;
+  }
+
+  res.writeHead(200, headers);
+  if (headOnly) {
+    res.end();
+    return true;
+  }
+  const stream = fs.createReadStream(filePath);
+  if (shouldGzip) {
+    stream.pipe(zlib.createGzip({ level: 4 })).pipe(res);
+  } else {
+    stream.pipe(res);
+  }
   return true;
 }
 
@@ -431,7 +607,7 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 400, { error: 'Invalid request body.' });
       return;
     }
-    const result = authStore.signUp({
+    const result = await authStore.signUpAsync({
       username: body.username ?? '',
       email: body.email ?? '',
       password: body.password ?? '',
@@ -452,7 +628,7 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 400, { error: 'Invalid request body.' });
       return;
     }
-    const result = authStore.signIn({
+    const result = await authStore.signInAsync({
       identifier: body.identifier ?? '',
       password: body.password ?? '',
     });
@@ -498,7 +674,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (method === 'GET' && !url.pathname.startsWith('/api/') && tryServeDistFile(url.pathname, res)) {
+  if ((method === 'GET' || method === 'HEAD') && !url.pathname.startsWith('/api/') && tryServeDistFile(url.pathname, req, res, method === 'HEAD')) {
     return;
   }
 
@@ -524,6 +700,7 @@ wss.on('connection', (ws) => {
 
   ws.on('message', (raw) => {
     client.isAlive = true;
+    perfMsgsIn += 1;
     let msg: ClientToServerMessage;
     try {
       msg = JSON.parse(String(raw)) as ClientToServerMessage;
@@ -533,6 +710,12 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'ping_rtt') {
       send(ws, { type: 'pong_rtt', t: msg.t });
+      return;
+    }
+
+    if (msg.type === 'subscribe_perf') {
+      if (msg.enabled) perfSubscribers.add(client.id);
+      else perfSubscribers.delete(client.id);
       return;
     }
 
@@ -557,6 +740,7 @@ wss.on('connection', (ws) => {
         members: new Map([[client.id, member]]),
         engine: null,
         loopHandle: null,
+        actualTickHz: 0,
       };
       parties.set(code, room);
       client.partyCode = code;
@@ -640,6 +824,11 @@ wss.on('connection', (ws) => {
         if (c) send(c.ws, { type: 'match_ended', reason: 'Host returned party to lobby' });
       }
       broadcastParty(room);
+    } else if (msg.type === 'forfeit_match' && room.engine) {
+      if (room.engine.forfeitMatch(client.id)) {
+        broadcastRoomWireSnapshot(room, room.engine.getSnapshot());
+        stopRoomLoopOnly(room);
+      }
     } else if (msg.type === 'player_input' && room.engine) {
       // Authoritative fairness: prevent clients from forging arbitrary shotCharge values;
       // server accumulates charge purely from chargingShot hold ticks at 60Hz!
@@ -651,10 +840,64 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    perfSubscribers.delete(clientId);
     removeClientFromParty(client);
     clients.delete(clientId);
   });
 });
+
+// Dev-only telemetry sampler: zero overhead unless a client actively subscribes
+setInterval(() => {
+  const nowMs = Date.now();
+  const dtSec = Math.max(0.1, (nowMs - prevPerfSampleMs) / 1000);
+  const cpuDelta = process.cpuUsage(prevCpuUsage);
+  prevCpuUsage = process.cpuUsage();
+  prevPerfSampleMs = nowMs;
+  const msgsInPerSec = Math.round(perfMsgsIn / dtSec);
+  const msgsOutPerSec = Math.round(perfMsgsOut / dtSec);
+  perfMsgsIn = 0;
+  perfMsgsOut = 0;
+
+  if (perfSubscribers.size === 0) {
+    loopDelayMonitor.reset();
+    return;
+  }
+
+  let activeMatches = 0;
+  let tickSum = 0;
+  for (const r of parties.values()) {
+    if (r.engine && r.loopHandle) {
+      activeMatches += 1;
+      tickSum += r.actualTickHz || 60;
+    }
+  }
+  const mem = process.memoryUsage();
+  const cpuPct = Math.round(((cpuDelta.user + cpuDelta.system) / (dtSec * 1_000_000)) * 1000) / 10;
+  const lagMs = Math.round((loopDelayMonitor.mean / 1e6) * 100) / 100;
+  loopDelayMonitor.reset();
+
+  const stats: ServerPerfStats = {
+    tickHz: activeMatches > 0 ? Math.round((tickSum / activeMatches) * 10) / 10 : 0,
+    cpuPct,
+    rssMb: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+    heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+    eventLoopLagMs: Math.max(0, lagMs),
+    connections: clients.size,
+    activeParties: parties.size,
+    activeMatches,
+    msgsInPerSec,
+    msgsOutPerSec,
+  };
+  const payload = JSON.stringify({ type: 'server_perf', stats } satisfies ServerToClientMessage);
+  for (const subId of perfSubscribers) {
+    const c = clients.get(subId);
+    if (c && c.ws.readyState === WebSocket.OPEN) {
+      c.ws.send(payload);
+    } else {
+      perfSubscribers.delete(subId);
+    }
+  }
+}, 1000).unref();
 
 // Only start listening & heartbeat when launched as a server process (safe to import sanitizeLoadout in tests)
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

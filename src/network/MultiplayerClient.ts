@@ -4,8 +4,12 @@ import type {
   ClientToServerMessage,
   MatchFormat,
   MatchSnapshot,
+  MatchWireSnapshot,
   PartyState,
   PlayerInputState,
+  PlayerSimState,
+  PlayerWireMeta,
+  ServerPerfStats,
   ServerToClientMessage,
   TeamSide,
 } from '@shared/types.ts';
@@ -20,6 +24,17 @@ export interface MultiplayerCallbacks {
   onMatchStarted?: (format: MatchFormat, localPlayerId: string) => void;
   onSnapshot?: (snapshot: MatchSnapshot) => void;
   onMatchEnded?: (reason: string) => void;
+  onServerPerf?: (stats: ServerPerfStats) => void;
+}
+
+export interface NetClientPerf {
+  connected: boolean;
+  rttMs: number | null;
+  jitterMs: number;
+  msgsSentPerSec: number;
+  msgsRecvPerSec: number;
+  kbpsRecv: number;
+  kbpsSent: number;
 }
 
 export function getApiUrl(pathName: string): string {
@@ -45,6 +60,24 @@ export class MultiplayerClient {
   private pingInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelayMs = 2500;
+  private playerMetaMap = new Map<string, PlayerWireMeta>();
+  private msgsSentWin = 0;
+  private msgsRecvWin = 0;
+  private bytesSentWin = 0;
+  private bytesRecvWin = 0;
+  private netStatsWindowStart = performance.now();
+  private lastRttMs: number | null = null;
+  private jitterMs = 0;
+  private cachedNetPerf: NetClientPerf = {
+    connected: false,
+    rttMs: null,
+    jitterMs: 0,
+    msgsSentPerSec: 0,
+    msgsRecvPerSec: 0,
+    kbpsRecv: 0,
+    kbpsSent: 0,
+  };
+  private perfSubscribed = false;
   public clientId: string | null = null;
   public connected = false;
   public rttMs: number | null = null;
@@ -116,18 +149,30 @@ export class MultiplayerClient {
         this.reconnectDelayMs = 2500;
         this.callbacks.onStatusChange?.(true);
         this.startHeartbeat();
+        if (this.perfSubscribed) {
+          this.send({ type: 'subscribe_perf', enabled: true });
+        }
         resolve();
       };
 
       ws.onmessage = (ev) => {
+        const rawStr = String(ev.data);
+        this.msgsRecvWin += 1;
+        this.bytesRecvWin += rawStr.length;
         let msg: ServerToClientMessage;
         try {
-          msg = JSON.parse(String(ev.data)) as ServerToClientMessage;
+          msg = JSON.parse(rawStr) as ServerToClientMessage;
         } catch {
           return;
         }
         if (msg.type === 'pong_rtt') {
-          this.rttMs = Math.max(1, Date.now() - msg.t);
+          const rtt = Math.max(1, Date.now() - msg.t);
+          if (this.lastRttMs !== null) {
+            const delta = Math.abs(rtt - this.lastRttMs);
+            this.jitterMs = this.jitterMs * 0.7 + delta * 0.3;
+          }
+          this.lastRttMs = rtt;
+          this.rttMs = rtt;
           this.callbacks.onLatencyChange?.(this.rttMs);
         } else if (msg.type === 'welcome') {
           this.clientId = msg.clientId;
@@ -139,11 +184,21 @@ export class MultiplayerClient {
         } else if (msg.type === 'error') {
           this.callbacks.onError?.(msg.message);
         } else if (msg.type === 'match_started') {
+          this.playerMetaMap.clear();
+          if (msg.playersMeta) {
+            for (const pm of msg.playersMeta) {
+              this.playerMetaMap.set(pm.id, pm);
+            }
+          }
           this.callbacks.onMatchStarted?.(msg.format, msg.localPlayerId);
         } else if (msg.type === 'match_snapshot') {
           this.callbacks.onSnapshot?.(msg.snapshot);
+        } else if (msg.type === 'match_wire_snapshot') {
+          this.callbacks.onSnapshot?.(this.hydrateWireSnapshot(msg.snapshot));
         } else if (msg.type === 'match_ended') {
           this.callbacks.onMatchEnded?.(msg.reason);
+        } else if (msg.type === 'server_perf') {
+          this.callbacks.onServerPerf?.(msg.stats);
         }
       };
 
@@ -176,9 +231,81 @@ export class MultiplayerClient {
     return this.connectPromise;
   }
 
+  private hydrateWireSnapshot(wire: MatchWireSnapshot): MatchSnapshot {
+    const players: PlayerSimState[] = wire.players.map((wp, idx) => {
+      const meta = this.playerMetaMap.get(wp.id);
+      const side: TeamSide = meta?.side ?? (idx === 0 ? 'A' : 'B');
+      return {
+        ...wp,
+        name: meta?.name ?? wp.id,
+        side,
+        slotIndex: meta?.slotIndex ?? 0,
+        isAI: meta?.isAI ?? false,
+        difficulty: meta?.difficulty ?? 'national',
+        loadout: meta?.loadout ?? {
+          displayName: wp.id,
+          skinTone: '#e0a984',
+          hairColor: '#18181b',
+          hairStyle: 'short',
+          jerseyColor: side === 'A' ? '#1d4ed8' : '#dc2626',
+          shortsColor: '#111827',
+          shoeColor: '#f8fafc',
+          racketId: 'aero-club',
+        },
+        staminaRegenDelay: 0,
+        consecutiveSmashes: 0,
+        lastSmashTime: -99,
+        bufferedShot: null,
+        bufferedShotTimer: 0,
+        bufferedAimX: 0,
+        bufferedAimZ: side === 'A' ? 4 : -4,
+        bufferedPitch: -0.31,
+        bufferedCharge: 0.5,
+      };
+    });
+    return {
+      ...wire,
+      players,
+    };
+  }
+
+  public getPerfStats(): NetClientPerf {
+    const now = performance.now();
+    const dtSec = (now - this.netStatsWindowStart) / 1000;
+    if (dtSec >= 1.0) {
+      this.cachedNetPerf = {
+        connected: this.connected,
+        rttMs: this.rttMs,
+        jitterMs: Math.round(this.jitterMs * 10) / 10,
+        msgsSentPerSec: Math.round(this.msgsSentWin / dtSec),
+        msgsRecvPerSec: Math.round(this.msgsRecvWin / dtSec),
+        kbpsRecv: Math.round((this.bytesRecvWin / 1024 / dtSec) * 10) / 10,
+        kbpsSent: Math.round((this.bytesSentWin / 1024 / dtSec) * 10) / 10,
+      };
+      this.msgsSentWin = 0;
+      this.msgsRecvWin = 0;
+      this.bytesSentWin = 0;
+      this.bytesRecvWin = 0;
+      this.netStatsWindowStart = now;
+    } else {
+      this.cachedNetPerf.connected = this.connected;
+      this.cachedNetPerf.rttMs = this.rttMs;
+      this.cachedNetPerf.jitterMs = Math.round(this.jitterMs * 10) / 10;
+    }
+    return this.cachedNetPerf;
+  }
+
+  public subscribePerf(enabled: boolean): void {
+    this.perfSubscribed = enabled;
+    this.send({ type: 'subscribe_perf', enabled });
+  }
+
   private send(msg: ClientToServerMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
+      const json = JSON.stringify(msg);
+      this.ws.send(json);
+      this.msgsSentWin += 1;
+      this.bytesSentWin += json.length;
     }
   }
 
@@ -220,6 +347,10 @@ export class MultiplayerClient {
 
   public returnToLobby(): void {
     this.send({ type: 'return_to_lobby' });
+  }
+
+  public forfeitMatch(): void {
+    this.send({ type: 'forfeit_match' });
   }
 
   public sendInput(input: PlayerInputState): void {

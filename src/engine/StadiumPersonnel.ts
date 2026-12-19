@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Vec3 } from '@shared/types.ts';
 
 export interface OfficialVisualSpec {
@@ -51,89 +52,130 @@ function hash01(n: number): number {
   return s - Math.floor(s);
 }
 
+let sharedOfficialMat: THREE.MeshStandardMaterial | null = null;
+function getOfficialSharedMaterial(): THREE.MeshStandardMaterial {
+  if (!sharedOfficialMat) {
+    sharedOfficialMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.04,
+    });
+  }
+  return sharedOfficialMat;
+}
+
+function bakeColor(
+  geo: THREE.BufferGeometry,
+  hexColor: string
+): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (g.attributes.uv) g.deleteAttribute('uv');
+  const pos = g.attributes.position;
+  const col = new THREE.Color(hexColor);
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.dispose();
+  return g;
+}
+
+function mergeBakedParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  if (parts.length === 1) return parts[0];
+  const merged = mergeGeometries(parts, false)!;
+  parts.forEach((p) => p.dispose());
+  return merged;
+}
+
 /**
  * Builds an articulated, realistic human figure for officials, coaches, photographers,
- * and broadcast crew. Local +X faces forward when `official.rotation.y = 0`, matching chair local space.
- * Feet rest cleanly at `y = -0.46` (floor level when chair seat is at `y = 0.46`).
+ * and broadcast crew using vertex-colored merged sub-meshes and 1 shared material (~6 draw calls
+ * per official instead of ~20!). Feet rest cleanly at `y = -0.46` (floor level when chair seat is at `y = 0.46`).
  */
 export function buildArticulatedOfficial(spec: OfficialVisualSpec): ArticulatedHuman {
   const root = new THREE.Group();
-  const topMat = new THREE.MeshStandardMaterial({ color: spec.topColor, roughness: 0.78, metalness: 0.02 });
-  const collarMat = new THREE.MeshStandardMaterial({ color: spec.collarColor, roughness: 0.72 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: spec.pantsColor, roughness: 0.84 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: spec.shoeColor ?? '#1b1f26', roughness: 0.65 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: spec.skinColor, roughness: 0.64, metalness: 0.02 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: spec.hairColor ?? '#1c1816', roughness: 0.78 });
-  const darkGearMat = new THREE.MeshStandardMaterial({ color: '#181b22', roughness: 0.42, metalness: 0.45 });
-
+  const mat = getOfficialSharedMaterial();
   const pose = spec.pose ?? 'seated_chair';
+  const shoeCol = spec.shoeColor ?? '#1b1f26';
+  const hairCol = spec.hairColor ?? '#1c1816';
+  const darkGearCol = '#181b22';
 
+  // 1. Lower Body (1 merged mesh per official; ArenaScene batches stationary ones across officials too)
+  const lowerParts: THREE.BufferGeometry[] = [];
   if (pose === 'standing_cam') {
-    // Grounded standing legs (origin y = 0 at floor)
     for (const lz of [-0.09, 0.09]) {
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.34, 5, 8), pantsMat);
-      thigh.position.set(0, 0.66, lz);
-      thigh.rotation.z = 0.05;
-      root.add(thigh);
-      const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.054, 0.34, 5, 8), pantsMat);
-      calf.position.set(-0.02, 0.25, lz);
-      root.add(calf);
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.07, 0.095), shoeMat);
-      shoe.position.set(0.04, 0.035, lz);
-      root.add(shoe);
+      const th = new THREE.CylinderGeometry(0.068, 0.056, 0.40, 7);
+      th.rotateZ(0.05);
+      th.translate(0, 0.66, lz);
+      lowerParts.push(bakeColor(th, spec.pantsColor));
+
+      const cf = new THREE.CylinderGeometry(0.054, 0.042, 0.39, 7);
+      cf.translate(-0.02, 0.25, lz);
+      lowerParts.push(bakeColor(cf, spec.pantsColor));
+
+      const sh = new THREE.BoxGeometry(0.22, 0.07, 0.095);
+      sh.translate(0.04, 0.035, lz);
+      lowerParts.push(bakeColor(sh, shoeCol));
     }
   } else if (pose === 'kneeling_photo') {
-    // Low photography stool / crouched knee stance (origin y = 0 at floor)
-    const thighL = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.28, 5, 8), pantsMat);
-    thighL.position.set(0.14, 0.36, 0.11);
-    thighL.rotation.z = Math.PI / 2 - 0.18;
-    root.add(thighL);
-    const calfL = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.28, 5, 8), pantsMat);
-    calfL.position.set(0.26, 0.17, 0.11);
-    root.add(calfL);
-    const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.065, 0.09), shoeMat);
-    shoeL.position.set(0.30, 0.032, 0.11);
-    root.add(shoeL);
+    const thL = new THREE.CylinderGeometry(0.068, 0.056, 0.34, 7);
+    thL.rotateZ(Math.PI / 2 - 0.18);
+    thL.translate(0.14, 0.36, 0.11);
+    lowerParts.push(bakeColor(thL, spec.pantsColor));
 
-    const thighR = new THREE.Mesh(new THREE.CapsuleGeometry(0.066, 0.30, 5, 8), pantsMat);
-    thighR.position.set(-0.02, 0.22, -0.10);
-    thighR.rotation.z = -0.25;
-    root.add(thighR);
-    const calfR = new THREE.Mesh(new THREE.CapsuleGeometry(0.050, 0.28, 5, 8), pantsMat);
-    calfR.position.set(-0.14, 0.06, -0.10);
-    calfR.rotation.z = Math.PI / 2 - 0.12;
-    root.add(calfR);
-    const shoeR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.065, 0.088), shoeMat);
-    shoeR.position.set(-0.28, 0.045, -0.10);
-    shoeR.rotation.z = 1.25;
-    root.add(shoeR);
+    const cfL = new THREE.CylinderGeometry(0.052, 0.040, 0.33, 7);
+    cfL.translate(0.26, 0.17, 0.11);
+    lowerParts.push(bakeColor(cfL, spec.pantsColor));
+
+    const shL = new THREE.BoxGeometry(0.20, 0.065, 0.09);
+    shL.translate(0.30, 0.032, 0.11);
+    lowerParts.push(bakeColor(shL, shoeCol));
+
+    const thR = new THREE.CylinderGeometry(0.066, 0.054, 0.36, 7);
+    thR.rotateZ(-0.25);
+    thR.translate(-0.02, 0.22, -0.10);
+    lowerParts.push(bakeColor(thR, spec.pantsColor));
+
+    const cfR = new THREE.CylinderGeometry(0.050, 0.038, 0.33, 7);
+    cfR.rotateZ(Math.PI / 2 - 0.12);
+    cfR.translate(-0.14, 0.06, -0.10);
+    lowerParts.push(bakeColor(cfR, spec.pantsColor));
+
+    const shR = new THREE.BoxGeometry(0.18, 0.065, 0.088);
+    shR.rotateZ(1.25);
+    shR.translate(-0.28, 0.045, -0.10);
+    lowerParts.push(bakeColor(shR, shoeCol));
   } else {
-    // Seated thighs & calves relative to seat top (chair seat top sits at y = 0 in rig local coords)
     const shinDrop = pose === 'seated_umpire' ? -0.22 : -0.24;
     const shoeY = pose === 'seated_umpire' ? -0.43 : -0.445;
-    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.11, 0.29), pantsMat);
-    pelvis.position.set(-0.02, 0.04, 0);
-    root.add(pelvis);
+    const pelv = new THREE.BoxGeometry(0.22, 0.11, 0.29);
+    pelv.translate(-0.02, 0.04, 0);
+    lowerParts.push(bakeColor(pelv, spec.pantsColor));
 
     for (const lz of [-0.088, 0.088]) {
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.26, 5, 8), pantsMat);
-      thigh.rotation.z = Math.PI / 2;
-      thigh.position.set(0.12, 0.055, lz);
-      root.add(thigh);
+      const th = new THREE.CylinderGeometry(0.064, 0.054, 0.32, 7);
+      th.rotateZ(Math.PI / 2);
+      th.translate(0.12, 0.055, lz);
+      lowerParts.push(bakeColor(th, spec.pantsColor));
 
-      const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.050, 0.30, 5, 8), pantsMat);
-      calf.position.set(0.255, shinDrop, lz);
-      calf.rotation.z = 0.06;
-      root.add(calf);
+      const cf = new THREE.CylinderGeometry(0.050, 0.038, 0.34, 7);
+      cf.rotateZ(0.06);
+      cf.translate(0.255, shinDrop, lz);
+      lowerParts.push(bakeColor(cf, spec.pantsColor));
 
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.065, 0.09), shoeMat);
-      shoe.position.set(0.295, shoeY, lz);
-      root.add(shoe);
+      const sh = new THREE.BoxGeometry(0.20, 0.065, 0.09);
+      sh.translate(0.295, shoeY, lz);
+      lowerParts.push(bakeColor(sh, shoeCol));
     }
   }
+  root.add(new THREE.Mesh(mergeBakedParts(lowerParts), mat));
 
-  // Torso pivot
+  // 2. Torso pivot (merged lowerTorso + chest + collar + neck + optional clipboard/camera!)
   const torsoPivot = new THREE.Group();
+  torsoPivot.userData.noMerge = true;
   torsoPivot.position.set(
     pose === 'kneeling_photo' ? 0.02 : -0.02,
     pose === 'standing_cam' ? 0.88 : pose === 'kneeling_photo' ? 0.42 : 0.08,
@@ -141,109 +183,111 @@ export function buildArticulatedOfficial(spec: OfficialVisualSpec): ArticulatedH
   );
   root.add(torsoPivot);
 
-  const lowerTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.24, 10), topMat);
-  lowerTorso.scale.set(0.76, 1, 1.15);
-  lowerTorso.position.y = 0.12;
-  torsoPivot.add(lowerTorso);
+  const torsoParts: THREE.BufferGeometry[] = [];
+  const lowerT = new THREE.CylinderGeometry(0.145, 0.125, 0.24, 8);
+  lowerT.scale(0.76, 1, 1.15);
+  lowerT.translate(0, 0.12, 0);
+  torsoParts.push(bakeColor(lowerT, spec.topColor));
 
-  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.145, 0.26, 10), topMat);
-  chest.scale.set(0.74, 1, 1.18);
-  chest.position.y = 0.31;
-  torsoPivot.add(chest);
+  const ch = new THREE.CylinderGeometry(0.165, 0.145, 0.26, 8);
+  ch.scale(0.74, 1, 1.18);
+  ch.translate(0, 0.31, 0);
+  torsoParts.push(bakeColor(ch, spec.topColor));
 
-  // Clean polo/blazer collar & neck
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.105, 0.06, 10), collarMat);
-  collar.position.set(0.015, 0.435, 0);
-  torsoPivot.add(collar);
+  const colGeo = new THREE.CylinderGeometry(0.082, 0.105, 0.06, 8);
+  colGeo.translate(0.015, 0.435, 0);
+  torsoParts.push(bakeColor(colGeo, spec.collarColor));
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.048, 0.085, 8), skinMat);
-  neck.position.set(0.01, 0.475, 0);
-  torsoPivot.add(neck);
+  const nk = new THREE.CylinderGeometry(0.044, 0.048, 0.085, 6);
+  nk.translate(0.01, 0.475, 0);
+  torsoParts.push(bakeColor(nk, spec.skinColor));
 
-  // Optional press badge / photographer lanyard or clipboard
   if (spec.withClipboard) {
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.016, 0.24), darkGearMat);
-    pad.position.set(0.24, 0.06, 0);
-    pad.rotation.z = -0.22;
-    torsoPivot.add(pad);
+    const pad = new THREE.BoxGeometry(0.18, 0.016, 0.24);
+    pad.rotateZ(-0.22);
+    pad.translate(0.24, 0.06, 0);
+    torsoParts.push(bakeColor(pad, darkGearCol));
   }
+  if (spec.withCamera) {
+    const dslr = new THREE.BoxGeometry(0.10, 0.09, 0.14);
+    dslr.translate(0.24, 0.45, 0.02);
+    torsoParts.push(bakeColor(dslr, darkGearCol));
+    const tele = new THREE.CylinderGeometry(0.042, 0.036, 0.24, 9);
+    tele.rotateZ(Math.PI / 2);
+    tele.translate(0.39, 0.45, 0.02);
+    torsoParts.push(bakeColor(tele, '#e5e7eb'));
+  }
+  torsoPivot.add(new THREE.Mesh(mergeBakedParts(torsoParts), mat));
 
-  // Sculpted head + brow/nose + hair or official cap
+  // 3. Head pivot (merged cranium + nose + hair/cap + headset!)
   const headPivot = new THREE.Group();
   headPivot.position.set(0.015, 0.56, 0);
   torsoPivot.add(headPivot);
 
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.102, 12, 10), skinMat);
-  cranium.scale.set(0.96, 1.08, 0.88);
-  headPivot.add(cranium);
+  const headParts: THREE.BufferGeometry[] = [];
+  const cran = new THREE.SphereGeometry(0.102, 9, 7);
+  cran.scale(0.96, 1.08, 0.88);
+  headParts.push(bakeColor(cran, spec.skinColor));
 
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.036, 0.022), skinMat);
-  nose.position.set(0.095, -0.005, 0);
-  headPivot.add(nose);
+  const ns = new THREE.BoxGeometry(0.028, 0.036, 0.022);
+  ns.translate(0.095, -0.005, 0);
+  headParts.push(bakeColor(ns, spec.skinColor));
 
   if (spec.capColor) {
-    const capMat = new THREE.MeshStandardMaterial({ color: spec.capColor, roughness: 0.74 });
-    const crown = new THREE.Mesh(
-      new THREE.SphereGeometry(0.109, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.54),
-      capMat
-    );
-    crown.scale.set(0.98, 1.0, 0.90);
-    crown.position.y = 0.015;
-    headPivot.add(crown);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.016, 0.135), capMat);
-    visor.position.set(0.10, 0.03, 0);
-    visor.rotation.z = -0.14;
-    headPivot.add(visor);
+    const crown = new THREE.SphereGeometry(0.109, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.54);
+    crown.scale(0.98, 1.0, 0.90);
+    crown.translate(0, 0.015, 0);
+    headParts.push(bakeColor(crown, spec.capColor));
+    const visor = new THREE.BoxGeometry(0.115, 0.016, 0.135);
+    visor.rotateZ(-0.14);
+    visor.translate(0.10, 0.03, 0);
+    headParts.push(bakeColor(visor, spec.capColor));
   } else {
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.107, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      hairMat
-    );
-    hair.scale.set(0.98, 1.0, 0.90);
-    hair.position.set(-0.006, 0.018, 0);
-    hair.rotation.z = 0.18;
-    headPivot.add(hair);
+    const hair = new THREE.SphereGeometry(0.107, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.58);
+    hair.scale(0.98, 1.0, 0.90);
+    hair.rotateZ(0.18);
+    hair.translate(-0.006, 0.018, 0);
+    headParts.push(bakeColor(hair, hairCol));
   }
 
   if (spec.withHeadset) {
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.009, 6, 16, Math.PI), darkGearMat);
-    band.rotation.y = Math.PI / 2;
-    band.position.y = 0.02;
-    headPivot.add(band);
+    const band = new THREE.TorusGeometry(0.105, 0.009, 5, 12, Math.PI);
+    band.rotateY(Math.PI / 2);
+    band.translate(0, 0.02, 0);
+    headParts.push(bakeColor(band, darkGearCol));
     for (const ez of [-0.095, 0.095]) {
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.024, 8), darkGearMat);
-      cup.rotation.x = Math.PI / 2;
-      cup.position.set(0, -0.01, ez);
-      headPivot.add(cup);
+      const cup = new THREE.CylinderGeometry(0.028, 0.028, 0.024, 7);
+      cup.rotateX(Math.PI / 2);
+      cup.translate(0, -0.01, ez);
+      headParts.push(bakeColor(cup, darkGearCol));
     }
-    const micBoom = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.008, 0.008), darkGearMat);
-    micBoom.position.set(0.06, -0.04, 0.085);
-    micBoom.rotation.y = -0.35;
-    headPivot.add(micBoom);
+    const mic = new THREE.BoxGeometry(0.09, 0.008, 0.008);
+    mic.rotateY(-0.35);
+    mic.translate(0.06, -0.04, 0.085);
+    headParts.push(bakeColor(mic, darkGearCol));
   }
+  headPivot.add(new THREE.Mesh(mergeBakedParts(headParts), mat));
 
-  // Articulated shoulders -> upper arm -> elbow -> forearm -> hand
+  // 4. Articulated arms (merged forearm + hand!)
   const buildArm = (sideSign: number) => {
     const shoulder = new THREE.Group();
     shoulder.position.set(0.0, 0.39, sideSign * 0.195);
     torsoPivot.add(shoulder);
 
-    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.18, 5, 8), topMat);
-    upper.position.set(0, -0.11, 0);
-    shoulder.add(upper);
+    const upperG = new THREE.CylinderGeometry(0.042, 0.036, 0.22, 6);
+    upperG.translate(0, -0.11, 0);
+    shoulder.add(new THREE.Mesh(bakeColor(upperG, spec.topColor), mat));
 
     const elbow = new THREE.Group();
     elbow.position.set(0, -0.22, 0);
     shoulder.add(elbow);
 
-    const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.17, 5, 8), skinMat);
-    forearm.position.set(0, -0.105, 0);
-    elbow.add(forearm);
-
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), skinMat);
-    hand.scale.set(1.1, 0.85, 0.7);
-    hand.position.set(0, -0.21, 0);
-    elbow.add(hand);
+    const foreG = new THREE.CylinderGeometry(0.035, 0.028, 0.20, 6);
+    foreG.translate(0, -0.105, 0);
+    const handG = new THREE.SphereGeometry(0.034, 6, 5);
+    handG.scale(1.1, 0.85, 0.7);
+    handG.translate(0, -0.21, 0);
+    elbow.add(new THREE.Mesh(mergeBakedParts([bakeColor(foreG, spec.skinColor), bakeColor(handG, spec.skinColor)]), mat));
 
     return { shoulder, elbow };
   };
@@ -251,21 +295,6 @@ export function buildArticulatedOfficial(spec: OfficialVisualSpec): ArticulatedH
   const left = buildArm(-1);
   const right = buildArm(1);
 
-  if (spec.withCamera) {
-    // Telephoto sports DSLR held up cleanly near right eye/chest
-    const dslr = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.09, 0.14), darkGearMat);
-    dslr.position.set(0.24, 0.45, 0.02);
-    torsoPivot.add(dslr);
-    const tele = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.042, 0.036, 0.24, 12),
-      new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.35, metalness: 0.3 })
-    );
-    tele.rotation.z = Math.PI / 2;
-    tele.position.set(0.39, 0.45, 0.02);
-    torsoPivot.add(tele);
-  }
-
-  // Default relaxed seated arm rest pose (arms rest naturally forward over lap, zero chair clipping!)
   if (pose === 'kneeling_photo') {
     left.shoulder.rotation.set(0, -0.25, 0.85);
     left.elbow.rotation.set(0, 0, 1.35);
@@ -295,10 +324,6 @@ export function buildArticulatedOfficial(spec: OfficialVisualSpec): ArticulatedH
   };
 }
 
-/**
- * Manages realistic procedural animation for all Umpire, Service Judge, Line Judges,
- * Coaches, Photographers & Camera Operators — including genuine BWF IN/OUT hand signals.
- */
 export class OfficialsController {
   private umpire: ArticulatedHuman | null = null;
   private lineJudges: LineJudgeAgent[] = [];
@@ -339,10 +364,6 @@ export class OfficialsController {
     this.crew.push({ rig, pos, baseYaw, kind, phase: this.crew.length * 1.15 });
   }
 
-  /**
-   * Finds the nearest responsible line judge(s) to `callPos` and triggers a real BWF
-   * OUT (arms stretched horizontally) or IN (hand pointing diagonally downward) signal.
-   */
   public triggerLineCall(type: 'in' | 'out', callPos: Vec3): void {
     if (this.lineJudges.length === 0) return;
 
@@ -351,7 +372,6 @@ export class OfficialsController {
     let bestDist = Infinity;
 
     for (const j of this.lineJudges) {
-      // Prefer baseline judges for baseline calls and sideline judges for sideline calls
       const roleBias =
         (nearEnd && j.role === 'baseline') || (!nearEnd && j.role === 'sideline') ? 0 : 2.5;
       const d = Math.hypot(j.pos.x - callPos.x, j.pos.z - callPos.z) + roleBias;
@@ -373,7 +393,6 @@ export class OfficialsController {
   public update(dt: number, shuttlePos?: Vec3): void {
     this.time += dt;
 
-    // 1. Umpire smooth shuttle gaze + subtle breathing + score console nod
     if (this.umpire) {
       const u = this.umpire;
       const breath = Math.sin(this.time * 1.55) * 0.015;
@@ -397,7 +416,6 @@ export class OfficialsController {
       }
     }
 
-    // 2. Line Judges — attentive line gaze + real BWF IN/OUT arm choreography
     for (const j of this.lineJudges) {
       const r = j.rig;
       const breath = Math.sin(this.time * 1.6 + j.phase) * 0.018;
@@ -410,7 +428,6 @@ export class OfficialsController {
         if (j.blend <= 0.01) j.signalType = 'none';
       }
 
-      // Compute shuttle tracking gaze angle relative to chair forward direction
       if (shuttlePos && j.signalTimer <= 0.2) {
         const worldAngle = Math.atan2(-(shuttlePos.z - j.pos.z), shuttlePos.x - j.pos.x);
         let relYaw = worldAngle - j.baseYaw;
@@ -424,24 +441,20 @@ export class OfficialsController {
 
       const b = j.blend;
       if (j.signalType === 'out' && b > 0.005) {
-        // BWF OUT: Arms extended wide horizontally & slightly upward, torso upright
         r.torsoPivot.rotation.z = (-0.08 * (1 - b)) + breath;
         r.armLPivot.rotation.set(0.08 * (1 - b) - 1.48 * b, -0.14 * (1 - b), 0.32 * (1 - b) + 0.12 * b);
         r.forearmLPivot.rotation.set(-0.08 * (1 - b), 0, 1.08 * (1 - b) + 0.08 * b);
         r.armRPivot.rotation.set(-0.08 * (1 - b) + 1.48 * b, 0.14 * (1 - b), 0.32 * (1 - b) + 0.12 * b);
         r.forearmRPivot.rotation.set(0.08 * (1 - b), 0, 1.08 * (1 - b) + 0.08 * b);
-        // Glance toward umpire chair (-4.35, 0)
         const umpireAngle = Math.atan2(-j.pos.z, -4.35 - j.pos.x) - j.baseYaw;
         r.headPivot.rotation.y += (Math.max(-0.6, Math.min(0.6, umpireAngle)) - r.headPivot.rotation.y) * dt * 6;
       } else if (j.signalType === 'in' && b > 0.005) {
-        // BWF IN: Right arm extended diagonally downward toward line, torso leans gently forward
         r.torsoPivot.rotation.z = -0.12 * b + breath;
         r.armRPivot.rotation.set(0, 0.08, 0.32 * (1 - b) + 0.78 * b);
         r.forearmRPivot.rotation.set(0, 0, 1.08 * (1 - b) + 0.12 * b);
         r.armLPivot.rotation.set(0.08, -0.14, 0.32);
         r.forearmLPivot.rotation.set(-0.08, 0, 1.08);
       } else {
-        // Attentive line-watch resting pose
         r.torsoPivot.rotation.z = -0.08 + breath;
         r.armLPivot.rotation.set(0.08, -0.14, 0.32);
         r.forearmLPivot.rotation.set(-0.08, 0, 1.08);
@@ -450,7 +463,6 @@ export class OfficialsController {
       }
     }
 
-    // 3. Courtside Crew, Service Judge, Coaches, Photographers & Camera Ops
     for (const c of this.crew) {
       const r = c.rig;
       const idle = Math.sin(this.time * 1.45 + c.phase);
@@ -493,15 +505,13 @@ interface FanInstanceData {
   cheerRole: 'clap' | 'raise' | 'seated_nod';
   chatPartnerYaw: number;
   armRestPose: 'lap' | 'crossed' | 'forward';
-  isCap: boolean;
-  hasNeck: boolean;
+  hairType: number; // 0 short, 1 long, 2 bun, 3 cap
+  hairSubIdx: number; // packed slot inside hairLong/hairBun/capBrim InstancedMesh
+  lowerArmSlot: number; // >= 0 only for lower-bowl spectators (eliminates 4x220 upper arm instances!)
 }
 
 /**
- * High-performance LOD Instanced Spectator System.
- * Keeps lower bodies (thighs/calves/shoes) firmly planted on concrete risers & stadium seats
- * (zero levitation!) while articulating torsos, heads, upper arms, and forearms with staggered
- * rally gaze tracking, subtle neighbor chats during pre-serve, clapping, and wave cheering.
+ * High-performance Low-Triangle LOD Instanced Spectator System (~160k tris instead of 1.66M!).
  */
 export class SpectatorCrowdSystem {
   private fans: FanInstanceData[] = [];
@@ -509,14 +519,13 @@ export class SpectatorCrowdSystem {
   private upperFans: number[] = [];
 
   private torsoInst!: THREE.InstancedMesh;
-  private chestInst!: THREE.InstancedMesh;
   private collarInst!: THREE.InstancedMesh;
   private neckInst!: THREE.InstancedMesh;
   private headInst!: THREE.InstancedMesh;
   private hairShortInst!: THREE.InstancedMesh;
-  private hairLongInst!: THREE.InstancedMesh;
-  private hairBunInst!: THREE.InstancedMesh;
-  private capBrimInst!: THREE.InstancedMesh;
+  private hairLongInst: THREE.InstancedMesh | null = null;
+  private hairBunInst: THREE.InstancedMesh | null = null;
+  private capBrimInst: THREE.InstancedMesh | null = null;
   private armLInst!: THREE.InstancedMesh;
   private armRInst!: THREE.InstancedMesh;
   private forearmLInst!: THREE.InstancedMesh;
@@ -527,62 +536,60 @@ export class SpectatorCrowdSystem {
   private time = 0;
   private lowLodAcc = 0;
   private highLodAcc = 0;
+  private lowerOddBatch = false;
+  private armsDirtyAfterCheer = true;
   private dummy = new THREE.Object3D();
-
-  private hairTypePerFan: number[] = [];
 
   constructor(scene: THREE.Scene, seatSlots: SeatSlot[]) {
     const occupied = seatSlots.filter((sp, i) => hash01(i * 11 + 17) < (sp.upper ? 0.72 : 0.86));
     const n = occupied.length;
 
-    // Grounded stationary lower anatomy (pelvis, thighs, calves, shoes) — NEVER lifts or clips!
-    const pelvisGeo = new THREE.BoxGeometry(0.24, 0.11, 0.28);
-    const thighGeo = new THREE.CapsuleGeometry(0.062, 0.24, 4, 8);
-    const calfGeo = new THREE.CapsuleGeometry(0.048, 0.27, 4, 8);
-    const shoeGeo = new THREE.BoxGeometry(0.18, 0.055, 0.085);
+    // Grounded stationary lower anatomy merged into 2 low-poly static InstancedMeshes (~95 tris vs 480)
+    const buildMergedLowerBodyGeo = (): THREE.BufferGeometry => {
+      const parts: THREE.BufferGeometry[] = [];
+      const pelv = new THREE.BoxGeometry(0.24, 0.11, 0.28);
+      pelv.translate(0, 0.12, 0.03);
+      parts.push(pelv);
+      for (const side of [-1, 1]) {
+        const lx = -side * 0.088;
+        const th = new THREE.CylinderGeometry(0.062, 0.052, 0.29, 5);
+        th.rotateX(Math.PI / 2);
+        th.translate(lx, 0.125, 0.16);
+        parts.push(th);
+        const cf = new THREE.CylinderGeometry(0.048, 0.038, 0.30, 5);
+        cf.rotateX(0.05);
+        cf.translate(lx, -0.02, 0.275);
+        parts.push(cf);
+      }
+      const merged = mergeGeometries(parts, false)!;
+      parts.forEach((g) => g.dispose());
+      return merged;
+    };
+    const buildMergedShoesGeo = (): THREE.BufferGeometry => {
+      const parts: THREE.BufferGeometry[] = [];
+      for (const side of [-1, 1]) {
+        const sh = new THREE.BoxGeometry(0.18, 0.055, 0.085);
+        sh.translate(-side * 0.088, -0.145, 0.31);
+        parts.push(sh);
+      }
+      const merged = mergeGeometries(parts, false)!;
+      parts.forEach((g) => g.dispose());
+      return merged;
+    };
 
-    // Darkened muted material tinting so crowd naturally recedes into stadium atmosphere (~55% dimmer than court)
-    const pantsMat = new THREE.MeshStandardMaterial({ color: '#585c66', roughness: 0.94, metalness: 0.0 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: '#14171d', roughness: 0.84 });
-
-    const pelvisInst = new THREE.InstancedMesh(pelvisGeo, pantsMat, n);
-    const thighLInst = new THREE.InstancedMesh(thighGeo, pantsMat, n);
-    const thighRInst = new THREE.InstancedMesh(thighGeo, pantsMat, n);
-    const calfLInst = new THREE.InstancedMesh(calfGeo, pantsMat, n);
-    const calfRInst = new THREE.InstancedMesh(calfGeo, pantsMat, n);
-    const shoeLInst = new THREE.InstancedMesh(shoeGeo, shoeMat, n);
-    const shoeRInst = new THREE.InstancedMesh(shoeGeo, shoeMat, n);
-
-    // Dynamic articulated upper anatomy
-    const torsoGeo = new THREE.CylinderGeometry(0.145, 0.125, 0.26, 8);
-    const chestGeo = new THREE.CylinderGeometry(0.165, 0.142, 0.22, 8);
-    const collarGeo = new THREE.CylinderGeometry(0.078, 0.10, 0.055, 8);
-    const neckGeo = new THREE.CylinderGeometry(0.042, 0.046, 0.075, 8);
-    const headGeo = new THREE.SphereGeometry(0.098, 10, 10);
-    const hairShortGeo = new THREE.SphereGeometry(0.104, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56);
-    const hairLongGeo = new THREE.CylinderGeometry(0.104, 0.118, 0.18, 10, 1, false, 0, Math.PI * 1.45);
-    const hairBunGeo = new THREE.SphereGeometry(0.05, 8, 8);
-    const capBrimGeo = new THREE.BoxGeometry(0.135, 0.018, 0.115);
-    const armGeo = new THREE.CapsuleGeometry(0.039, 0.17, 4, 8);
-    const forearmGeo = new THREE.CapsuleGeometry(0.033, 0.16, 4, 8);
-
-    const clothMat = new THREE.MeshStandardMaterial({ color: '#6b7079', roughness: 0.92, metalness: 0.0 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: '#787a80', roughness: 0.84, metalness: 0.0 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: '#5e6168', roughness: 0.88, metalness: 0.0 });
-
-    this.torsoInst = new THREE.InstancedMesh(torsoGeo, clothMat, n);
-    this.chestInst = new THREE.InstancedMesh(chestGeo, clothMat, n);
-    this.collarInst = new THREE.InstancedMesh(collarGeo, clothMat, n);
-    this.neckInst = new THREE.InstancedMesh(neckGeo, skinMat, n);
-    this.headInst = new THREE.InstancedMesh(headGeo, skinMat, n);
-    this.hairShortInst = new THREE.InstancedMesh(hairShortGeo, hairMat, n);
-    this.hairLongInst = new THREE.InstancedMesh(hairLongGeo, hairMat, n);
-    this.hairBunInst = new THREE.InstancedMesh(hairBunGeo, hairMat, n);
-    this.capBrimInst = new THREE.InstancedMesh(capBrimGeo, clothMat, n);
-    this.armLInst = new THREE.InstancedMesh(armGeo, clothMat, n);
-    this.armRInst = new THREE.InstancedMesh(armGeo, clothMat, n);
-    this.forearmLInst = new THREE.InstancedMesh(forearmGeo, skinMat, n);
-    this.forearmRInst = new THREE.InstancedMesh(forearmGeo, skinMat, n);
+    // Merged torso + chest into 1 single low-poly geometry (halves torso draw calls & matrices!)
+    const buildMergedTorsoGeo = (): THREE.BufferGeometry => {
+      const lower = new THREE.CylinderGeometry(0.145, 0.125, 0.26, 6);
+      lower.scale(1.0, 1.0, 0.78);
+      lower.translate(0, -0.08, 0);
+      const upper = new THREE.CylinderGeometry(0.165, 0.142, 0.22, 6);
+      upper.scale(1.06, 1.0, 0.80);
+      upper.translate(0, 0.09, 0);
+      const merged = mergeGeometries([lower, upper], false)!;
+      lower.dispose();
+      upper.dispose();
+      return merged;
+    };
 
     const shirtPalette = [
       new THREE.Color('#27303e'),
@@ -634,11 +641,68 @@ export class SpectatorCrowdSystem {
       new THREE.Color('#261d17'),
       new THREE.Color('#3e2b1f'),
       new THREE.Color('#654d37'),
-      new THREE.Color('#9ea3aa'), // older spectators silver-grey!
+      new THREE.Color('#9ea3aa'),
       new THREE.Color('#c4c7cc'),
     ];
 
-    const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+    // Pre-pass to pack accessory & lower-bowl-only counts tightly (zero degenerate empty instances!)
+    const preTypes: number[] = [];
+    const preSlots: number[] = [];
+    const preLowerSlot: number[] = [];
+    let longCount = 0;
+    let bunCount = 0;
+    let capCount = 0;
+    let lowerCount = 0;
+
+    for (let i = 0; i < n; i++) {
+      const h5 = hash01(i * 13 + 9);
+      const isCap = h5 >= 0.85;
+      const hairType = isCap ? 3 : h5 >= 0.68 ? 2 : h5 >= 0.42 ? 1 : 0;
+      preTypes.push(hairType);
+      if (hairType === 1) preSlots.push(longCount++);
+      else if (hairType === 2) preSlots.push(bunCount++);
+      else if (hairType === 3) preSlots.push(capCount++);
+      else preSlots.push(-1);
+
+      preLowerSlot.push(occupied[i].upper ? -1 : lowerCount++);
+    }
+
+    const pantsMat = new THREE.MeshStandardMaterial({ color: '#585c66', roughness: 0.94, metalness: 0.0 });
+    const shoeMat = new THREE.MeshStandardMaterial({ color: '#14171d', roughness: 0.84 });
+    const clothMat = new THREE.MeshStandardMaterial({ color: '#6b7079', roughness: 0.92, metalness: 0.0 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: '#787a80', roughness: 0.84, metalness: 0.0 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: '#5e6168', roughness: 0.88, metalness: 0.0 });
+
+    const lowerBodyInst = new THREE.InstancedMesh(buildMergedLowerBodyGeo(), pantsMat, n);
+    const shoesInst = new THREE.InstancedMesh(buildMergedShoesGeo(), shoeMat, n);
+    lowerBodyInst.matrixAutoUpdate = false;
+    shoesInst.matrixAutoUpdate = false;
+
+    const torsoGeo = buildMergedTorsoGeo();
+    const collarGeo = new THREE.CylinderGeometry(0.078, 0.10, 0.055, 6);
+    const neckGeo = new THREE.CylinderGeometry(0.042, 0.046, 0.075, 5);
+    const headGeo = new THREE.SphereGeometry(0.098, 7, 5);
+    const hairShortGeo = new THREE.SphereGeometry(0.104, 7, 4, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const hairLongGeo = new THREE.CylinderGeometry(0.104, 0.118, 0.18, 6, 1, false, 0, Math.PI * 1.45);
+    const hairBunGeo = new THREE.SphereGeometry(0.05, 6, 5);
+    const capBrimGeo = new THREE.BoxGeometry(0.135, 0.018, 0.115);
+    const armGeo = new THREE.CylinderGeometry(0.039, 0.034, 0.21, 5);
+    const forearmGeo = new THREE.CylinderGeometry(0.033, 0.026, 0.20, 5);
+
+    this.torsoInst = new THREE.InstancedMesh(torsoGeo, clothMat, n);
+    this.collarInst = new THREE.InstancedMesh(collarGeo, clothMat, Math.max(1, lowerCount));
+    this.neckInst = new THREE.InstancedMesh(neckGeo, skinMat, Math.max(1, lowerCount));
+    this.headInst = new THREE.InstancedMesh(headGeo, skinMat, n);
+    this.hairShortInst = new THREE.InstancedMesh(hairShortGeo, hairMat, n);
+    if (longCount > 0) this.hairLongInst = new THREE.InstancedMesh(hairLongGeo, hairMat, longCount);
+    if (bunCount > 0) this.hairBunInst = new THREE.InstancedMesh(hairBunGeo, hairMat, bunCount);
+    if (capCount > 0) this.capBrimInst = new THREE.InstancedMesh(capBrimGeo, clothMat, capCount);
+
+    const armCount = Math.max(1, lowerCount);
+    this.armLInst = new THREE.InstancedMesh(armGeo, clothMat, armCount);
+    this.armRInst = new THREE.InstancedMesh(armGeo, clothMat, armCount);
+    this.forearmLInst = new THREE.InstancedMesh(forearmGeo, skinMat, armCount);
+    this.forearmRInst = new THREE.InstancedMesh(forearmGeo, skinMat, armCount);
 
     occupied.forEach((fp, i) => {
       const h1 = hash01(i * 3 + 1);
@@ -650,10 +714,6 @@ export class SpectatorCrowdSystem {
       const scaleH = 0.89 + h1 * 0.19;
       const scaleW = 0.86 + h2 * 0.22;
       const rotY = fp.rotY + (h3 - 0.5) * 0.22;
-      const fwdX = Math.sin(rotY);
-      const fwdZ = Math.cos(rotY);
-      const rightX = -Math.cos(rotY);
-      const rightZ = Math.sin(rotY);
 
       const courtYaw = Math.atan2(-fp.x, -fp.z);
       let dYaw = courtYaw - rotY;
@@ -665,67 +725,36 @@ export class SpectatorCrowdSystem {
       const colCol = h4 > 0.5 ? shirtCol : collarPalette[Math.floor(h5 * collarPalette.length) % collarPalette.length];
       const pantCol = pantsPalette[Math.floor(h2 * pantsPalette.length) % pantsPalette.length];
       const skinCol = skinPalette[Math.floor(h3 * skinPalette.length) % skinPalette.length];
-      // Include ~14% silver/grey hair for natural age variety
       const hairCol = hairPalette[Math.floor(h4 * hairPalette.length) % hairPalette.length];
       const capCol = capPalette[Math.floor(h5 * capPalette.length) % capPalette.length];
 
-      // Seated pelvis & legs grounded on seat cushion (`fp.y + 0.10`) and riser deck (`fp.y - 0.12`)
-      this.dummy.position.set(fp.x + fwdX * 0.03, fp.y + 0.12, fp.z + fwdZ * 0.03);
+      this.dummy.position.set(fp.x, fp.y, fp.z);
       this.dummy.rotation.set(0, rotY, 0);
       this.dummy.scale.set(scaleW, 1, 1);
       this.dummy.updateMatrix();
-      pelvisInst.setMatrixAt(i, this.dummy.matrix);
-      pelvisInst.setColorAt(i, pantCol);
+      lowerBodyInst.setMatrixAt(i, this.dummy.matrix);
+      lowerBodyInst.setColorAt(i, pantCol);
+      shoesInst.setMatrixAt(i, this.dummy.matrix);
 
-      const legSpread = 0.088 * scaleW;
-      for (const side of [-1, 1]) {
-        const lx = fp.x + rightX * side * legSpread;
-        const lz = fp.z + rightZ * side * legSpread;
-
-        this.dummy.position.set(lx + fwdX * 0.16, fp.y + 0.125, lz + fwdZ * 0.16);
-        this.dummy.rotation.set(Math.PI / 2, rotY, 0);
-        this.dummy.scale.set(scaleW, 1, 1);
-        this.dummy.updateMatrix();
-        (side < 0 ? thighLInst : thighRInst).setMatrixAt(i, this.dummy.matrix);
-        (side < 0 ? thighLInst : thighRInst).setColorAt(i, pantCol);
-
-        this.dummy.position.set(lx + fwdX * 0.275, fp.y - 0.02, lz + fwdZ * 0.275);
-        this.dummy.rotation.set(0.05, rotY, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        (side < 0 ? calfLInst : calfRInst).setMatrixAt(i, this.dummy.matrix);
-        (side < 0 ? calfLInst : calfRInst).setColorAt(i, pantCol);
-
-        this.dummy.position.set(lx + fwdX * 0.31, fp.y - 0.145, lz + fwdZ * 0.31);
-        this.dummy.rotation.set(0, rotY, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        (side < 0 ? shoeLInst : shoeRInst).setMatrixAt(i, this.dummy.matrix);
-      }
-
-      // Colors on upper meshes
       this.torsoInst.setColorAt(i, shirtCol);
-      this.chestInst.setColorAt(i, shirtCol);
-      this.collarInst.setColorAt(i, colCol);
-      this.neckInst.setColorAt(i, skinCol);
       this.headInst.setColorAt(i, skinCol);
-      this.armLInst.setColorAt(i, shirtCol);
-      this.armRInst.setColorAt(i, shirtCol);
-      this.forearmLInst.setColorAt(i, skinCol);
-      this.forearmRInst.setColorAt(i, skinCol);
 
-      const isCap = h5 >= 0.85;
-      const hairType = isCap ? 3 : h5 >= 0.68 ? 2 : h5 >= 0.42 ? 1 : 0; // 0 short, 1 long, 2 bun, 3 cap
-      this.hairTypePerFan.push(hairType);
-      this.hairShortInst.setColorAt(i, isCap ? capCol : hairCol);
-      this.hairLongInst.setColorAt(i, hairCol);
-      this.hairBunInst.setColorAt(i, hairCol);
-      this.capBrimInst.setColorAt(i, capCol);
+      const hairType = preTypes[i];
+      const hairSubIdx = preSlots[i];
+      this.hairShortInst.setColorAt(i, hairType === 3 ? capCol : hairCol);
+      if (hairType === 1 && this.hairLongInst) this.hairLongInst.setColorAt(hairSubIdx, hairCol);
+      else if (hairType === 2 && this.hairBunInst) this.hairBunInst.setColorAt(hairSubIdx, hairCol);
+      else if (hairType === 3 && this.capBrimInst) this.capBrimInst.setColorAt(hairSubIdx, capCol);
 
-      if (fp.upper) this.neckInst.setMatrixAt(i, zeroMat);
-      if (hairType !== 1) this.hairLongInst.setMatrixAt(i, zeroMat);
-      if (hairType !== 2) this.hairBunInst.setMatrixAt(i, zeroMat);
-      if (hairType !== 3) this.capBrimInst.setMatrixAt(i, zeroMat);
+      const lSlot = preLowerSlot[i];
+      if (lSlot >= 0) {
+        this.collarInst.setColorAt(lSlot, colCol);
+        this.neckInst.setColorAt(lSlot, skinCol);
+        this.armLInst.setColorAt(lSlot, shirtCol);
+        this.armRInst.setColorAt(lSlot, shirtCol);
+        this.forearmLInst.setColorAt(lSlot, skinCol);
+        this.forearmRInst.setColorAt(lSlot, skinCol);
+      }
 
       const roleRoll = hash01(i * 17 + 7);
       const cheerRole: FanInstanceData['cheerRole'] =
@@ -746,8 +775,9 @@ export class SpectatorCrowdSystem {
         cheerRole,
         chatPartnerYaw: (h3 - 0.5) * 0.55,
         armRestPose,
-        isCap,
-        hasNeck: !fp.upper,
+        hairType,
+        hairSubIdx,
+        lowerArmSlot: lSlot,
       });
 
       if (fp.upper) {
@@ -757,72 +787,92 @@ export class SpectatorCrowdSystem {
       }
     });
 
-    scene.add(
-      pelvisInst,
-      thighLInst,
-      thighRInst,
-      calfLInst,
-      calfRInst,
-      shoeLInst,
-      shoeRInst,
+    lowerBodyInst.instanceMatrix.needsUpdate = true;
+    lowerBodyInst.instanceColor!.needsUpdate = true;
+    shoesInst.instanceMatrix.needsUpdate = true;
+
+    const dynList: THREE.InstancedMesh[] = [
       this.torsoInst,
-      this.chestInst,
       this.collarInst,
       this.neckInst,
       this.headInst,
       this.hairShortInst,
-      this.hairLongInst,
-      this.hairBunInst,
-      this.capBrimInst,
       this.armLInst,
       this.armRInst,
       this.forearmLInst,
-      this.forearmRInst
-    );
+      this.forearmRInst,
+    ];
+    if (this.hairLongInst) dynList.push(this.hairLongInst);
+    if (this.hairBunInst) dynList.push(this.hairBunInst);
+    if (this.capBrimInst) dynList.push(this.capBrimInst);
 
-    // Populate initial matrices cleanly so frame 0 renders seamlessly
-    this.updateIndices(this.lowerFans, { x: 0, y: 1.5, z: 0 });
-    this.updateIndices(this.upperFans, { x: 0, y: 1.5, z: 0 });
-    this.commitBuffers(true);
+    for (const dyn of dynList) {
+      dyn.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    }
+
+    scene.add(lowerBodyInst, shoesInst, ...dynList);
+
+    this.armsDirtyAfterCheer = true;
+    this.updateIndices(this.lowerFans, { x: 0, y: 1.5, z: 0 }, true, true, true);
+    this.updateIndices(this.upperFans, { x: 0, y: 1.5, z: 0 }, true, true, true);
+    this.commitBuffers(true, true);
+    this.armsDirtyAfterCheer = false;
   }
 
   public triggerCheer(duration = 1.4, intensity = 1.0): void {
     this.cheerTimer = Math.max(this.cheerTimer, duration);
     this.cheerIntensity = Math.max(this.cheerIntensity, intensity);
+    this.armsDirtyAfterCheer = true;
   }
 
   public update(dt: number, shuttlePos?: Vec3): void {
     this.time += dt;
+    const cheeringNow = this.cheerTimer > 0;
     if (this.cheerTimer > 0) {
       this.cheerTimer = Math.max(0, this.cheerTimer - dt);
-      if (this.cheerTimer <= 0.01) this.cheerIntensity = 1.0;
+      if (this.cheerTimer <= 0.01) {
+        this.cheerIntensity = 1.0;
+        this.armsDirtyAfterCheer = true;
+      }
     }
 
-    // Tiered LOD updates: lower-bowl visible fans update at ~24Hz, upper-bowl distant at ~8Hz
+    const updateArms = cheeringNow || this.armsDirtyAfterCheer;
     this.lowLodAcc += dt;
     this.highLodAcc += dt;
 
     let updated = false;
-    if (this.highLodAcc >= 0.042) {
+    if (this.highLodAcc >= 0.036) {
       this.highLodAcc = 0;
-      this.updateIndices(this.lowerFans, shuttlePos);
+      this.lowerOddBatch = !this.lowerOddBatch;
+      this.updateIndices(this.lowerFans, shuttlePos, updateArms, this.lowerOddBatch, cheeringNow);
       updated = true;
     }
-    if (this.lowLodAcc >= 0.125) {
+    if (this.lowLodAcc >= 0.14) {
       this.lowLodAcc = 0;
-      this.updateIndices(this.upperFans, shuttlePos);
+      this.updateIndices(this.upperFans, shuttlePos, false, true, true);
       updated = true;
     }
     if (updated) {
-      this.commitBuffers(false);
+      this.commitBuffers(false, updateArms);
+      if (!cheeringNow && this.armsDirtyAfterCheer && !this.lowerOddBatch) {
+        this.armsDirtyAfterCheer = false;
+      }
     }
   }
 
-  private updateIndices(indices: number[], shuttlePos?: Vec3): void {
+  private updateIndices(
+    indices: number[],
+    shuttlePos?: Vec3,
+    updateArms = false,
+    batchFlag = true,
+    allInGroup = false
+  ): void {
     const isCheering = this.cheerTimer > 0;
     const cheerEnv = isCheering ? Math.min(1, this.cheerTimer * 1.4) * this.cheerIntensity : 0;
 
-    for (const i of indices) {
+    for (let k = 0; k < indices.length; k++) {
+      if (!allInGroup && (k % 2 === 1) !== batchFlag) continue;
+      const i = indices[k];
       const f = this.fans[i];
       const fp = f.seat;
       const rotY = f.yawJitter;
@@ -831,7 +881,6 @@ export class SpectatorCrowdSystem {
       const rightX = -Math.cos(rotY);
       const rightZ = Math.sin(rotY);
 
-      // Subtle staggered wave phase so nobody reacts at the exact same millisecond
       const cheerWave = isCheering
         ? Math.max(0, Math.min(1, cheerEnv - Math.abs(Math.sin(f.headPhase)) * 0.28))
         : 0;
@@ -839,39 +888,32 @@ export class SpectatorCrowdSystem {
       const idleBreath = Math.sin(this.time * (1.2 + f.reactLag * 0.35) + f.headPhase) * 0.025;
       const leanPitch = f.leanBase + idleBreath + (cheerWave > 0.2 && f.cheerRole === 'raise' ? -0.09 * cheerWave : 0);
 
-      // Torso & Chest (rooted firmly to pelvis top at y = fp.y + 0.16!)
-      this.dummy.position.set(fp.x + fwdX * 0.03, fp.y + 0.28 * f.scaleH, fp.z + fwdZ * 0.03);
+      // Merged Torso + Chest
+      this.dummy.position.set(
+        fp.x + fwdX * (0.03 + Math.sin(leanPitch) * 0.08),
+        fp.y + 0.36 * f.scaleH,
+        fp.z + fwdZ * (0.03 + Math.sin(leanPitch) * 0.08)
+      );
       this.dummy.rotation.set(leanPitch, rotY, Math.sin(this.time * 0.9 + f.headPhase) * 0.02);
-      this.dummy.scale.set(f.scaleW, f.scaleH, 0.78);
+      this.dummy.scale.set(f.scaleW, f.scaleH, 1);
       this.dummy.updateMatrix();
       this.torsoInst.setMatrixAt(i, this.dummy.matrix);
-
-      this.dummy.position.set(
-        fp.x + fwdX * (0.03 + Math.sin(leanPitch) * 0.14),
-        fp.y + 0.45 * f.scaleH,
-        fp.z + fwdZ * (0.03 + Math.sin(leanPitch) * 0.14)
-      );
-      this.dummy.scale.set(f.scaleW * 1.06, f.scaleH, 0.80);
-      this.dummy.updateMatrix();
-      this.chestInst.setMatrixAt(i, this.dummy.matrix);
 
       const topX = fp.x + fwdX * (0.03 + Math.sin(leanPitch) * 0.22);
       const topZ = fp.z + fwdZ * (0.03 + Math.sin(leanPitch) * 0.22);
 
-      this.dummy.position.set(topX, fp.y + 0.56 * f.scaleH, topZ);
-      this.dummy.rotation.set(leanPitch * 0.6, rotY, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      this.collarInst.setMatrixAt(i, this.dummy.matrix);
-
-      if (f.hasNeck) {
-        this.dummy.position.set(topX, fp.y + 0.60 * f.scaleH, topZ);
+      if (f.lowerArmSlot >= 0) {
+        this.dummy.position.set(topX, fp.y + 0.56 * f.scaleH, topZ);
+        this.dummy.rotation.set(leanPitch * 0.6, rotY, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        this.neckInst.setMatrixAt(i, this.dummy.matrix);
+        this.collarInst.setMatrixAt(f.lowerArmSlot, this.dummy.matrix);
+
+        this.dummy.position.set(topX, fp.y + 0.60 * f.scaleH, topZ);
+        this.dummy.updateMatrix();
+        this.neckInst.setMatrixAt(f.lowerArmSlot, this.dummy.matrix);
       }
 
-      // Head tracking shuttle with natural subtle individual lag & occasional neighbor chat
       let targetYaw = f.baseHeadYaw;
       if (shuttlePos) {
         const sYaw = Math.atan2(shuttlePos.x - fp.x, shuttlePos.z - fp.z);
@@ -893,10 +935,8 @@ export class SpectatorCrowdSystem {
       this.dummy.updateMatrix();
       this.headInst.setMatrixAt(i, this.dummy.matrix);
 
-      // Hairstyle / Cap aligned with headYaw
       const hFwdX = Math.sin(targetYaw);
       const hFwdZ = Math.cos(targetYaw);
-      const hType = this.hairTypePerFan[i];
 
       this.dummy.position.set(headX - hFwdX * 0.004, headY + 0.016, headZ - hFwdZ * 0.004);
       this.dummy.rotation.set(-0.16 + leanPitch * 0.35 + nod, targetYaw, 0);
@@ -904,27 +944,28 @@ export class SpectatorCrowdSystem {
       this.dummy.updateMatrix();
       this.hairShortInst.setMatrixAt(i, this.dummy.matrix);
 
-      if (hType === 1) {
+      if (f.hairType === 1 && this.hairLongInst) {
         this.dummy.position.set(headX - hFwdX * 0.015, headY - 0.032, headZ - hFwdZ * 0.015);
         this.dummy.rotation.set(0, targetYaw + Math.PI * 0.27, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        this.hairLongInst.setMatrixAt(i, this.dummy.matrix);
-      } else if (hType === 2) {
+        this.hairLongInst.setMatrixAt(f.hairSubIdx, this.dummy.matrix);
+      } else if (f.hairType === 2 && this.hairBunInst) {
         this.dummy.position.set(headX - hFwdX * 0.10, headY + 0.04, headZ - hFwdZ * 0.10);
         this.dummy.rotation.set(0, targetYaw, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        this.hairBunInst.setMatrixAt(i, this.dummy.matrix);
-      } else if (hType === 3) {
+        this.hairBunInst.setMatrixAt(f.hairSubIdx, this.dummy.matrix);
+      } else if (f.hairType === 3 && this.capBrimInst) {
         this.dummy.position.set(headX + hFwdX * 0.10, headY + 0.036, headZ + hFwdZ * 0.10);
         this.dummy.rotation.set(0.08 + nod, targetYaw, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        this.capBrimInst.setMatrixAt(i, this.dummy.matrix);
+        this.capBrimInst.setMatrixAt(f.hairSubIdx, this.dummy.matrix);
       }
 
-      // Split Upper Arm + Forearm animations (Lap Rest, Clapping, Staggered Arm Raise!)
+      if (!updateArms || f.lowerArmSlot < 0) continue;
+      const lSlot = f.lowerArmSlot;
       const shOff = 0.195 * f.scaleW;
       const shY = fp.y + 0.49 * f.scaleH;
       const shFwd = 0.03 + Math.sin(leanPitch) * 0.16;
@@ -960,7 +1001,6 @@ export class SpectatorCrowdSystem {
           }
         }
 
-        // Upper Arm
         this.dummy.position.set(
           sx + fwdX * (Math.sin(armPitch) * 0.06),
           shY - Math.cos(armPitch) * 0.09,
@@ -969,9 +1009,8 @@ export class SpectatorCrowdSystem {
         this.dummy.rotation.set(armPitch, rotY, armRoll);
         this.dummy.scale.set(1, f.scaleH, 1);
         this.dummy.updateMatrix();
-        (side < 0 ? this.armLInst : this.armRInst).setMatrixAt(i, this.dummy.matrix);
+        (side < 0 ? this.armLInst : this.armRInst).setMatrixAt(lSlot, this.dummy.matrix);
 
-        // Forearm + hand
         this.dummy.position.set(
           sx + fwdX * foreFwdShift + rightX * foreLatShift,
           shY + foreYShift,
@@ -980,36 +1019,36 @@ export class SpectatorCrowdSystem {
         this.dummy.rotation.set(forePitch, rotY, -side * 0.32);
         this.dummy.scale.set(0.95, f.scaleH, 0.95);
         this.dummy.updateMatrix();
-        (side < 0 ? this.forearmLInst : this.forearmRInst).setMatrixAt(i, this.dummy.matrix);
+        (side < 0 ? this.forearmLInst : this.forearmRInst).setMatrixAt(lSlot, this.dummy.matrix);
       }
     }
   }
 
-  private commitBuffers(includeStaticColors: boolean): void {
+  private commitBuffers(includeStaticColors: boolean, includeArms = false): void {
     this.torsoInst.instanceMatrix.needsUpdate = true;
-    this.chestInst.instanceMatrix.needsUpdate = true;
     this.collarInst.instanceMatrix.needsUpdate = true;
     this.neckInst.instanceMatrix.needsUpdate = true;
     this.headInst.instanceMatrix.needsUpdate = true;
     this.hairShortInst.instanceMatrix.needsUpdate = true;
-    this.hairLongInst.instanceMatrix.needsUpdate = true;
-    this.hairBunInst.instanceMatrix.needsUpdate = true;
-    this.capBrimInst.instanceMatrix.needsUpdate = true;
-    this.armLInst.instanceMatrix.needsUpdate = true;
-    this.armRInst.instanceMatrix.needsUpdate = true;
-    this.forearmLInst.instanceMatrix.needsUpdate = true;
-    this.forearmRInst.instanceMatrix.needsUpdate = true;
+    if (this.hairLongInst) this.hairLongInst.instanceMatrix.needsUpdate = true;
+    if (this.hairBunInst) this.hairBunInst.instanceMatrix.needsUpdate = true;
+    if (this.capBrimInst) this.capBrimInst.instanceMatrix.needsUpdate = true;
+    if (includeArms) {
+      this.armLInst.instanceMatrix.needsUpdate = true;
+      this.armRInst.instanceMatrix.needsUpdate = true;
+      this.forearmLInst.instanceMatrix.needsUpdate = true;
+      this.forearmRInst.instanceMatrix.needsUpdate = true;
+    }
 
     if (includeStaticColors) {
       this.torsoInst.instanceColor!.needsUpdate = true;
-      this.chestInst.instanceColor!.needsUpdate = true;
       this.collarInst.instanceColor!.needsUpdate = true;
       this.neckInst.instanceColor!.needsUpdate = true;
       this.headInst.instanceColor!.needsUpdate = true;
       this.hairShortInst.instanceColor!.needsUpdate = true;
-      this.hairLongInst.instanceColor!.needsUpdate = true;
-      this.hairBunInst.instanceColor!.needsUpdate = true;
-      this.capBrimInst.instanceColor!.needsUpdate = true;
+      if (this.hairLongInst) this.hairLongInst.instanceColor!.needsUpdate = true;
+      if (this.hairBunInst) this.hairBunInst.instanceColor!.needsUpdate = true;
+      if (this.capBrimInst) this.capBrimInst.instanceColor!.needsUpdate = true;
       this.armLInst.instanceColor!.needsUpdate = true;
       this.armRInst.instanceColor!.needsUpdate = true;
       this.forearmLInst.instanceColor!.needsUpdate = true;

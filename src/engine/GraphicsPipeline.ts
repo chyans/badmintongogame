@@ -157,43 +157,61 @@ export class GraphicsPipeline {
   private envTexture: THREE.Texture;
 
   public quality: GraphicsQuality = 'high';
+  public adaptiveEnabled = true;
+  public resolutionScale = 1.0;
   private usePostProcessing = true;
+  private lastComposerSamples = -1;
+  private adaptAccumMs = 0;
+  private adaptFrames = 0;
+  private adaptCooldownSec = 1.5;
+  private onAutoQualityAdjust?: (q: GraphicsQuality, resScale: number) => void;
 
   constructor(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
-    initialQuality: GraphicsQuality = 'high'
+    initialQuality: GraphicsQuality = 'high',
+    onAutoQualityAdjust?: (q: GraphicsQuality, resScale: number) => void
   ) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
+    this.onAutoQualityAdjust = onAutoQualityAdjust;
 
     // Generate custom HDR Stadium Environment Map for realistic PBR IBL reflections
     this.envTexture = buildStadiumEnvironment(renderer);
     this.scene.environment = this.envTexture;
 
-    this.initComposer();
+    this.initComposer(initialQuality === 'ultra' ? 4 : 2);
     this.setQuality(initialQuality);
   }
 
-  private initComposer(): void {
+  private initComposer(samples = 2): void {
+    this.renderTarget?.dispose();
+    this.composer?.dispose();
+
     const size = new THREE.Vector2();
     this.renderer.getSize(size);
     const w = Math.max(1, size.x);
     const h = Math.max(1, size.y);
+    this.lastComposerSamples = samples;
 
-    // 4x MSAA HalfFloat render target prevents jagged edges AND enables true HDR selective bloom!
+    // MSAA HalfFloat render target prevents jagged edges AND enables HDR selective bloom
     this.renderTarget = new THREE.WebGLRenderTarget(w, h, {
       type: THREE.HalfFloatType,
-      samples: 4,
+      samples,
     });
 
     const composer = new EffectComposer(this.renderer, this.renderTarget);
     composer.addPass(new RenderPass(this.scene, this.camera));
 
-    // Ultra-restrained HDR bloom: threshold > 1.25 guarantees white court lines & paint NEVER glow!
-    const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.10, 0.28, 1.28);
+    // Half-resolution HDR bloom: identical soft glow with 75% lower GPU fillrate
+    const bloom = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
+      0.10,
+      0.28,
+      1.28
+    );
     composer.addPass(bloom);
     this.bloomPass = bloom;
 
@@ -207,23 +225,35 @@ export class GraphicsPipeline {
     this.composer = composer;
   }
 
-  public setQuality(quality: GraphicsQuality): void {
+  public setQuality(quality: GraphicsQuality, resetScale = true): void {
     this.quality = quality;
+    if (resetScale) {
+      this.resolutionScale = 1.0;
+    }
+    this.applyQualityAndScale();
+  }
+
+  private applyQualityAndScale(): void {
+    const quality = this.quality;
     const dpr = window.devicePixelRatio || 1;
+    const desiredSamples = quality === 'ultra' ? 4 : 2;
+    if ((quality === 'high' || quality === 'ultra') && this.lastComposerSamples !== desiredSamples) {
+      this.initComposer(desiredSamples);
+    }
 
     if (quality === 'low') {
       this.usePostProcessing = false;
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.0) * this.resolutionScale);
       this.renderer.shadowMap.enabled = false;
       this.scene.environmentIntensity = 0.54;
     } else if (quality === 'medium') {
       this.usePostProcessing = false;
-      this.renderer.setPixelRatio(Math.min(dpr, 1.3));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.25) * this.resolutionScale);
       this.renderer.shadowMap.enabled = true;
       this.scene.environmentIntensity = 0.70;
     } else if (quality === 'high') {
       this.usePostProcessing = true;
-      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35) * this.resolutionScale);
       this.renderer.shadowMap.enabled = true;
       this.scene.environmentIntensity = 0.78;
       if (this.bloomPass) {
@@ -235,9 +265,9 @@ export class GraphicsPipeline {
         this.gradePass.uniforms.uVignette.value = 0.085;
       }
     } else {
-      // ULTRA: Full native DPR (up to 2x), 4x MSAA HDR composer, crisp shadows & natural IBL
+      // ULTRA: Native DPR up to 2.0, 4x MSAA HDR composer, crisp shadows & natural IBL
       this.usePostProcessing = true;
-      this.renderer.setPixelRatio(Math.min(dpr, 2.0));
+      this.renderer.setPixelRatio(Math.min(dpr, 2.0) * this.resolutionScale);
       this.renderer.shadowMap.enabled = true;
       this.scene.environmentIntensity = 0.80;
       if (this.bloomPass) {
@@ -256,6 +286,62 @@ export class GraphicsPipeline {
     this.resize(size.x, size.y);
   }
 
+  /**
+   * Adaptive GPU guard: monitors sustained real frame times during live gameplay and scales
+   * resolution / quality smoothly down on weaker hardware so frame pacing stays responsive.
+   */
+  public sampleFrameForAdaptive(frameMs: number, dtSec: number): void {
+    if (!this.adaptiveEnabled) return;
+    if (this.adaptCooldownSec > 0) {
+      this.adaptCooldownSec = Math.max(0, this.adaptCooldownSec - dtSec);
+      return;
+    }
+    this.adaptAccumMs += frameMs;
+    this.adaptFrames += 1;
+    if (this.adaptFrames < 45) return;
+
+    const avgMs = this.adaptAccumMs / this.adaptFrames;
+    this.adaptAccumMs = 0;
+    this.adaptFrames = 0;
+
+    if (avgMs > 22.0) {
+      // If FPS is severely low (< 25 FPS) on High/Ultra HalfFloat post-processing, drop to Medium directly first!
+      if (avgMs > 40.0 && (this.quality === 'high' || this.quality === 'ultra')) {
+        this.quality = 'medium';
+        this.resolutionScale = 1.0;
+        this.applyQualityAndScale();
+        this.adaptCooldownSec = 2.0;
+        this.onAutoQualityAdjust?.('medium', this.resolutionScale);
+        return;
+      }
+      // Sustained < 45 FPS: reduce resolution scale first to preserve effects/shadows
+      if (this.resolutionScale > 0.78) {
+        this.resolutionScale = Math.max(0.75, Math.round((this.resolutionScale - 0.12) * 100) / 100);
+        this.applyQualityAndScale();
+        this.adaptCooldownSec = 2.0;
+        this.onAutoQualityAdjust?.(this.quality, this.resolutionScale);
+        return;
+      }
+      // Still struggling at 0.75x scale -> step down quality tier cleanly
+      const order: GraphicsQuality[] = ['low', 'medium', 'high', 'ultra'];
+      const idx = order.indexOf(this.quality);
+      if (idx > 0) {
+        const nextQ = order[idx - 1];
+        this.quality = nextQ;
+        this.resolutionScale = 1.0;
+        this.applyQualityAndScale();
+        this.adaptCooldownSec = 2.5;
+        this.onAutoQualityAdjust?.(nextQ, this.resolutionScale);
+      }
+    } else if (avgMs < 13.5 && this.resolutionScale < 1.0) {
+      // Plentiful GPU headroom: restore resolution scale gently
+      this.resolutionScale = Math.min(1.0, Math.round((this.resolutionScale + 0.1) * 100) / 100);
+      this.applyQualityAndScale();
+      this.adaptCooldownSec = 6.0;
+      this.onAutoQualityAdjust?.(this.quality, this.resolutionScale);
+    }
+  }
+
   public resize(width: number, height: number): void {
     const w = Math.max(1, width);
     const h = Math.max(1, height);
@@ -265,11 +351,13 @@ export class GraphicsPipeline {
       this.composer.setSize(w, h);
     }
     if (this.bloomPass) {
-      this.bloomPass.setSize(w, h);
+      this.bloomPass.setSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
     }
   }
 
   public render(): void {
+    this.renderer.info.autoReset = false;
+    this.renderer.info.reset();
     if (this.usePostProcessing && this.composer) {
       this.composer.render();
     } else {

@@ -1127,6 +1127,28 @@ export class BadmintonMatchEngine {
     }
   }
 
+  public forfeitMatch(playerId: string): boolean {
+    if (this.phase === 'match_over') return false;
+    const forfeiter = this.players.find((p) => p.id === playerId);
+    if (!forfeiter) return false;
+    const winnerSide: TeamSide = forfeiter.side === 'A' ? 'B' : 'A';
+    if (winnerSide === 'A') {
+      this.score.gamesA = Math.max(2, this.score.gamesA);
+    } else {
+      this.score.gamesB = Math.max(2, this.score.gamesB);
+    }
+    this.phase = 'match_over';
+    this.phaseTimer = 0;
+    this.shuttle.active = false;
+    this.shuttle.inPlay = false;
+    this.emitEvent(
+      'match_won',
+      `${forfeiter.name} forfeited — Team ${winnerSide} wins!`,
+      { side: winnerSide }
+    );
+    return true;
+  }
+
   public getSnapshot(): MatchSnapshot {
     return {
       tick: this.tick,

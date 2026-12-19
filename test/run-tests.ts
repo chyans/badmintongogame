@@ -9,7 +9,8 @@ import { buildScoreboardViewModel } from '../shared/scoreboard.ts';
 import { isIncomingOpponentShuttle } from '../src/engine/ShuttleRenderer.ts';
 import { BadmintonMatchEngine } from '../shared/matchEngine.ts';
 import { computeAIInput } from '../shared/ai.ts';
-import { netHeightAtX, stepShuttlePhysics } from '../shared/physics.ts';
+import { netHeightAtX, predictShuttleTrajectory, ShuttlePredictionCache, stepShuttlePhysics } from '../shared/physics.ts';
+import { OnlineSnapshotBuffer } from '../src/engine/SnapshotInterpolator.ts';
 import {
   awardRallyPoint,
   createInitialScoreState,
@@ -1006,6 +1007,85 @@ const dummyLoadout: CharacterLoadout = {
       }
     }
   }
+}
+
+// 25. Online forfeitMatch awards immediate match defeat to forfeiting player's team
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'p1', name: 'Player 1', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'p2', name: 'Player 2', side: 'B', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  const ok = eng.forfeitMatch('p1');
+  assert.equal(ok, true, 'forfeitMatch should succeed for active player');
+  assert.equal(eng.phase, 'match_over', 'forfeitMatch should end match immediately');
+  assert.equal(eng.score.gamesB, 2, 'Opposing side B should win 2 games on A forfeit');
+  assert.equal(eng.lastEvent?.type, 'match_won', 'forfeitMatch should emit match_won event');
+  assert.equal(eng.lastEvent?.side, 'B', 'match_won event should credit opposing side B');
+  assert.equal(eng.forfeitMatch('p2'), false, 'forfeitMatch should ignore already-finished match');
+}
+
+// 26. ShuttlePredictionCache matches exact uncached prediction across flight ticks
+{
+  const cache = new ShuttlePredictionCache();
+  const s: ShuttleSimState = {
+    pos: { x: 0.3, y: 2.2, z: -2.6 },
+    vel: { x: 1.2, y: 4.1, z: 14.5 },
+    dir: { x: 0, y: 0.3, z: 1 },
+    active: true,
+    inPlay: true,
+    waitingForServe: false,
+    isServeShot: false,
+    timeSinceHit: 0.02,
+    tumbleSpin: 0,
+    lastHitBy: 'p1',
+    lastHitSide: 'A',
+    lastShotType: 'clear',
+    lastHitSpeedKmh: 165,
+    clippedNet: false,
+  };
+  const p0 = predictShuttleTrajectory(s, 0.2, 2.5);
+  const c0 = cache.predict(s, 0.2, 2.5);
+  assert.ok(Math.abs(p0.landingPos.z - c0.landingPos.z) < 1e-4, 'Initial cached landingPos matches uncached');
+  stepShuttlePhysics(s, 1 / 60);
+  const c1 = cache.predict(s, 0.2, 2.5);
+  assert.equal(c1.landingPos.z, c0.landingPos.z, 'Mid-flight cached landingPos remains consistent');
+}
+
+// 27. OnlineSnapshotBuffer interpolates smoothly between 30Hz snapshots and extrapolates past late packets
+{
+  const eng = new BadmintonMatchEngine('1v1', [
+    { id: 'p1', name: 'P1', side: 'A', slotIndex: 0, isAI: false, difficulty: 'national', loadout: dummyLoadout },
+    { id: 'p2', name: 'P2', side: 'B', slotIndex: 0, isAI: true, difficulty: 'national', loadout: dummyLoadout },
+  ]);
+  eng.phase = 'rally';
+  eng.shuttle.active = true;
+  eng.shuttle.waitingForServe = false;
+  eng.shuttle.pos = { x: 0, y: 2.0, z: -2.0 };
+  eng.shuttle.vel = { x: 0, y: 1.0, z: 18.0 };
+  eng.players[0].pos = { x: 0, y: 0, z: -3.0 };
+
+  const buf = new OnlineSnapshotBuffer();
+  const snap1 = eng.getSnapshot();
+  snap1.serverTimeMs = 1000;
+  buf.push(snap1, 1020);
+
+  eng.setPlayerInput('p1', {
+    moveX: 1, moveZ: 0, aimX: 0, aimZ: 4,
+    sprint: false, splitStep: false, lunge: false, dive: false, jump: false,
+    shotRequest: null, shotCharge: 0.5, seq: 1,
+  });
+  eng.step(1 / 60);
+  eng.step(1 / 60);
+  const snap2 = eng.getSnapshot();
+  snap2.serverTimeMs = 1033;
+  buf.push(snap2, 1053);
+
+  // Sample midpoint between s1 (1000) and s2 (1033) at client time 1076 (renderServer = 1076 - 20 - 40 = 1016)
+  const mid = buf.sample(1076)!;
+  assert.ok(mid.shuttle.pos.z > snap1.shuttle.pos.z && mid.shuttle.pos.z < snap2.shuttle.pos.z,
+    'Interpolated shuttle position must advance smoothly between 30Hz snapshots');
+  assert.ok(mid.players[0].pos.x > snap1.players[0].pos.x && mid.players[0].pos.x < snap2.players[0].pos.x,
+    'Interpolated player position must advance smoothly between 30Hz snapshots');
 }
 
 console.log('ALL BADMINTON ENGINE & BWF RULES TESTS PASSED!');

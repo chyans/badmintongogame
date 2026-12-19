@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { ShuttleSimState, TeamSide } from '@shared/types.ts';
 
 /**
@@ -140,13 +141,10 @@ export class ShuttleRenderer {
       roughness: 0.3,
       metalness: 0.55,
     });
-    const featherMat = new THREE.MeshPhysicalMaterial({
+    const featherMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.60,
-      metalness: 0.0,
-      sheen: 0.48,
-      sheenRoughness: 0.55,
-      sheenColor: new THREE.Color('#f1f5f9'),
+      roughness: 0.56,
+      metalness: 0.02,
       emissive: '#f8fafc',
       emissiveIntensity: 0.24, // guarantees crisp tournament shuttlecock visibility at 200+ km/h!
       side: THREE.DoubleSide,
@@ -157,35 +155,36 @@ export class ShuttleRenderer {
     });
 
     const corkTip = new THREE.Mesh(
-      new THREE.SphereGeometry(0.014, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      new THREE.SphereGeometry(0.014, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
       corkMat
     );
     corkTip.position.y = 0.013;
+    corkTip.castShadow = true;
     this.shuttleMesh.add(corkTip);
 
     const corkLower = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0138, 0.0132, 0.008, 16),
+      new THREE.CylinderGeometry(0.0138, 0.0132, 0.008, 14),
       corkMat
     );
     corkLower.position.y = 0.007;
     this.shuttleMesh.add(corkLower);
 
     const crimsonBand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.014, 0.0138, 0.0045, 16),
+      new THREE.CylinderGeometry(0.014, 0.0138, 0.0045, 14),
       bandCrimsonMat
     );
     crimsonBand.position.y = 0.005;
     this.shuttleMesh.add(crimsonBand);
 
     const goldRing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0141, 0.0141, 0.0016, 16),
+      new THREE.CylinderGeometry(0.0141, 0.0141, 0.0016, 14),
       bandGoldMat
     );
     goldRing.position.y = 0.002;
     this.shuttleMesh.add(goldRing);
 
     const innerCone = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.013, 0.030, 0.056, 16, 1, true),
+      new THREE.CylinderGeometry(0.013, 0.030, 0.056, 14, 1, true),
       new THREE.MeshStandardMaterial({
         color: '#f8fafc',
         roughness: 0.72,
@@ -195,47 +194,62 @@ export class ShuttleRenderer {
       })
     );
     innerCone.position.y = -0.026;
+    innerCone.castShadow = true;
     this.shuttleMesh.add(innerCone);
 
+    // Batch all 16 feather quills, 16 feather vanes, and 2 lacing rings into 3 merged draw calls instead of 34!
     const featherCount = 16;
-    const vaneGeo = new THREE.PlaneGeometry(0.0135, 0.044);
-    const stemGeo = new THREE.CylinderGeometry(0.0008, 0.0012, 0.062, 5);
+    const baseVaneGeo = new THREE.PlaneGeometry(0.0135, 0.044);
+    const baseStemGeo = new THREE.CylinderGeometry(0.0008, 0.0012, 0.062, 5);
+    const quillParts: THREE.BufferGeometry[] = [];
+    const vaneParts: THREE.BufferGeometry[] = [];
+    const tmpObj = new THREE.Object3D();
+    const tmpHolder = new THREE.Object3D();
+    tmpHolder.add(tmpObj);
+
     for (let i = 0; i < featherCount; i++) {
       const a = (i / featherCount) * Math.PI * 2;
-      const featherHolder = new THREE.Group();
-      featherHolder.rotation.y = a;
+      tmpHolder.rotation.set(0, a, 0);
 
-      const quill = new THREE.Mesh(stemGeo, threadMat);
-      quill.position.set(0.022, -0.026, 0);
-      quill.rotation.z = 0.30;
-      featherHolder.add(quill);
+      tmpObj.position.set(0.022, -0.026, 0);
+      tmpObj.rotation.set(0, 0, 0.30);
+      tmpHolder.updateMatrixWorld(true);
+      const qg = baseStemGeo.clone();
+      qg.applyMatrix4(tmpObj.matrixWorld);
+      quillParts.push(qg);
 
-      const vane = new THREE.Mesh(vaneGeo, featherMat);
-      vane.position.set(0.025, -0.035, 0.0015);
-      vane.rotation.z = 0.30;
-      vane.rotation.y = Math.PI * 0.5 + 0.16;
-      featherHolder.add(vane);
-
-      this.shuttleMesh.add(featherHolder);
+      tmpObj.position.set(0.025, -0.035, 0.0015);
+      tmpObj.rotation.set(0, Math.PI * 0.5 + 0.16, 0.30);
+      tmpHolder.updateMatrixWorld(true);
+      const vg = baseVaneGeo.clone();
+      vg.applyMatrix4(tmpObj.matrixWorld);
+      vaneParts.push(vg);
     }
+    baseStemGeo.dispose();
+    baseVaneGeo.dispose();
 
-    const laceTop = new THREE.Mesh(new THREE.TorusGeometry(0.0175, 0.0012, 6, 20), threadMat);
-    laceTop.rotation.x = Math.PI / 2;
-    laceTop.position.y = -0.010;
-    this.shuttleMesh.add(laceTop);
+    const laceTopGeo = new THREE.TorusGeometry(0.0175, 0.0012, 6, 18);
+    laceTopGeo.rotateX(Math.PI / 2);
+    laceTopGeo.translate(0, -0.010, 0);
+    const laceMidGeo = new THREE.TorusGeometry(0.0225, 0.0011, 6, 18);
+    laceMidGeo.rotateX(Math.PI / 2);
+    laceMidGeo.translate(0, -0.024, 0);
+    quillParts.push(laceTopGeo, laceMidGeo);
 
-    const laceMid = new THREE.Mesh(new THREE.TorusGeometry(0.0225, 0.0011, 6, 20), threadMat);
-    laceMid.rotation.x = Math.PI / 2;
-    laceMid.position.y = -0.024;
-    this.shuttleMesh.add(laceMid);
+    const mergedQuills = mergeGeometries(quillParts, false);
+    const mergedVanes = mergeGeometries(vaneParts, false);
+    quillParts.forEach((g) => g.dispose());
+    vaneParts.forEach((g) => g.dispose());
+
+    if (mergedQuills) {
+      this.shuttleMesh.add(new THREE.Mesh(mergedQuills, threadMat));
+    }
+    if (mergedVanes) {
+      this.shuttleMesh.add(new THREE.Mesh(mergedVanes, featherMat));
+    }
 
     // 1.44x broadcast visibility scale so the birdie reads cleanly across desktop & cellular screens
     this.shuttleMesh.scale.setScalar(1.44);
-    this.shuttleMesh.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        obj.castShadow = true;
-      }
-    });
   }
 
   public update(sim: ShuttleSimState, dt: number, viewerSide: TeamSide | null = 'A'): void {

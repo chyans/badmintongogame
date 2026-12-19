@@ -327,9 +327,13 @@ export class CharacterRig {
   private smoothYaw = 0;
   private activeLoadToken = 0;
 
-  // Dynamic 3D racket-head motion ribbon during fast strikes
+  // Dynamic 3D racket-head motion ribbon during fast strikes (pooled to avoid per-frame allocations)
   private readonly maxSwingTrail = 10;
   private swingSamples: Array<{ tip: THREE.Vector3; throat: THREE.Vector3 }> = [];
+  private swingSamplePool: Array<{ tip: THREE.Vector3; throat: THREE.Vector3 }> = Array.from(
+    { length: 10 },
+    () => ({ tip: new THREE.Vector3(), throat: new THREE.Vector3() })
+  );
   private swingTrailPos = new Float32Array(10 * 2 * 3);
   private swingTrailAlpha = new Float32Array(10 * 2);
   private swingTrailGeo: THREE.BufferGeometry;
@@ -771,16 +775,16 @@ export class CharacterRig {
     }
 
     if (isHeavySwing && prog >= 0.14 && prog <= 0.56) {
-      this.root.updateMatrixWorld(true);
+      this.root.updateMatrixWorld(false);
       this.tmpTip.set(0, RACKET_DIMS.TIP_Y, 0).applyMatrix4(this.racketMesh.matrixWorld);
       this.tmpThroat.set(0, RACKET_DIMS.TJOINT_Y + 0.04, 0).applyMatrix4(this.racketMesh.matrixWorld);
-      this.swingSamples.unshift({
-        tip: this.tmpTip.clone(),
-        throat: this.tmpThroat.clone(),
-      });
-      if (this.swingSamples.length > this.maxSwingTrail) {
-        this.swingSamples.pop();
-      }
+      const slot =
+        this.swingSamples.length >= this.maxSwingTrail
+          ? this.swingSamples.pop()!
+          : this.swingSamplePool[this.swingSamples.length];
+      slot.tip.copy(this.tmpTip);
+      slot.throat.copy(this.tmpThroat);
+      this.swingSamples.unshift(slot);
     } else if (this.swingSamples.length > 0) {
       this.swingSamples.pop();
     }

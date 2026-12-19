@@ -210,6 +210,7 @@ export interface MatchEvent {
 export interface MatchSnapshot {
   tick: number;
   time: number;
+  serverTimeMs?: number;
   format: MatchFormat;
   phase: RallyPhase;
   phaseTimer: number;
@@ -220,6 +221,80 @@ export interface MatchSnapshot {
   shuttle: ShuttleSimState;
   score: ScoreState;
   lastEvent: MatchEvent | null;
+}
+
+export interface PlayerWireMeta {
+  id: string;
+  name: string;
+  side: TeamSide;
+  slotIndex: number;
+  isAI: boolean;
+  difficulty: AIDifficulty;
+  loadout: CharacterLoadout;
+}
+
+export interface MatchWirePlayer {
+  id: string;
+  pos: Vec3;
+  vel: Vec3;
+  facingYaw: number;
+  stamina: number;
+  staminaTier: StaminaTier;
+  grounded: boolean;
+  chargeActive: boolean;
+  chargeShotType: ShotType | null;
+  chargeHoldTime: number;
+  chargeLevel: number;
+  chargeZone: ChargeZone;
+  lastReleaseCharge: number;
+  lastReleaseZone: ChargeZone | null;
+  lastReleaseShotType: ShotType | null;
+  lastReleasePerfect: boolean;
+  lastReleaseTimer: number;
+  splitStepTimer: number;
+  splitStepBoostTimer: number;
+  splitStepCooldown: number;
+  lungeTimer: number;
+  diveTimer: number;
+  diveCooldown: number;
+  fatigueTimer: number;
+  swingTimer: number;
+  swingDuration: number;
+  swingKind: CharacterAnimState;
+  swingHand: 'forehand' | 'backhand';
+  swingTarget: Vec3;
+  animState: CharacterAnimState;
+  animTime: number;
+  doublesBox: CourtBox;
+}
+
+export interface MatchWireSnapshot {
+  tick: number;
+  time: number;
+  serverTimeMs: number;
+  format: MatchFormat;
+  phase: RallyPhase;
+  phaseTimer: number;
+  rallyShots: number;
+  longestRally: number;
+  fastestSmashKmh: number;
+  players: MatchWirePlayer[];
+  shuttle: ShuttleSimState;
+  score: ScoreState;
+  lastEvent: MatchEvent | null;
+}
+
+export interface ServerPerfStats {
+  tickHz: number;
+  cpuPct: number;
+  rssMb: number;
+  heapUsedMb: number;
+  eventLoopLagMs: number;
+  connections: number;
+  activeParties: number;
+  activeMatches: number;
+  msgsInPerSec: number;
+  msgsOutPerSec: number;
 }
 
 // Party & Online Multiplayer Protocol
@@ -253,15 +328,19 @@ export type ClientToServerMessage =
   | { type: 'update_loadout'; loadout: CharacterLoadout }
   | { type: 'start_match' }
   | { type: 'return_to_lobby' }
+  | { type: 'forfeit_match' }
   | { type: 'player_input'; input: PlayerInputState }
-  | { type: 'ping_rtt'; t: number };
+  | { type: 'ping_rtt'; t: number }
+  | { type: 'subscribe_perf'; enabled: boolean };
 
 export type ServerToClientMessage =
   | { type: 'welcome'; clientId: string }
   | { type: 'party_state'; party: PartyState }
   | { type: 'party_left' }
   | { type: 'error'; message: string }
-  | { type: 'match_started'; format: MatchFormat; localPlayerId: string }
+  | { type: 'match_started'; format: MatchFormat; localPlayerId: string; playersMeta?: PlayerWireMeta[] }
   | { type: 'match_snapshot'; snapshot: MatchSnapshot }
+  | { type: 'match_wire_snapshot'; snapshot: MatchWireSnapshot }
   | { type: 'match_ended'; reason: string }
-  | { type: 'pong_rtt'; t: number };
+  | { type: 'pong_rtt'; t: number }
+  | { type: 'server_perf'; stats: ServerPerfStats };
