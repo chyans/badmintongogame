@@ -1302,4 +1302,41 @@ const dummyLoadout: CharacterLoadout = {
   assert.equal(bSwungOrHitAfterNet, false, 'AI must never hit or score from a shuttle after net contact');
 }
 
+// 32. National & World Tour AI actively defend incoming smashes instead of freezing at overhead height
+{
+  for (const diff of ['national', 'world_tour'] as const) {
+    const defEng = new BadmintonMatchEngine('1v1', [
+      { id: 'h1', name: 'Hero', side: 'A', slotIndex: 0, isAI: false, difficulty: diff, loadout: dummyLoadout },
+      { id: 'b1', name: 'Bot B', side: 'B', slotIndex: 0, isAI: true, difficulty: diff, loadout: dummyLoadout },
+    ]);
+    defEng.phase = 'rally';
+    defEng.players[0].pos = { x: 0, y: 0, z: -4.2 };
+    defEng.players[1].pos = { x: 0, y: 0, z: 3.4 };
+    defEng.shuttle.active = true;
+    defEng.shuttle.inPlay = true;
+    defEng.shuttle.waitingForServe = false;
+    defEng.shuttle.netFaulted = false;
+    defEng.shuttle.lastHitSide = 'B';
+    defEng.shuttle.lastHitBy = 'b1';
+    defEng.shuttle.pos = { x: 0, y: 2.32, z: -3.9 };
+    defEng.shuttle.vel = { x: 0, y: 0.1, z: -0.5 };
+
+    // Hero executes an aggressive smash aimed ~0.85m lateral of Bot B's center
+    defEng.setPlayerInput('h1', {
+      moveX: 0, moveZ: 0, aimX: 0.85, aimZ: 3.9, sprint: false, splitStep: false, lunge: false,
+      dive: false, jump: false, shotRequest: 'smash', shotCharge: 0.72, seq: 1,
+    });
+
+    let aiDefended = false;
+    for (let f = 0; f < 90; f++) {
+      defEng.step(1 / 60);
+      if (defEng.shuttle.lastHitBy === 'b1' && defEng.shuttle.lastHitSide === 'B' && f > 2) {
+        aiDefended = true;
+        break;
+      }
+    }
+    assert.equal(aiDefended, true, `${diff} AI must move/lunge and actively defend a reachable incoming smash`);
+  }
+}
+
 console.log('ALL BADMINTON ENGINE & BWF RULES TESTS PASSED!');

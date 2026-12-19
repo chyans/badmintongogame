@@ -15,7 +15,10 @@ import type {
 
 interface DifficultyProfile {
   reactionDelay: number; // seconds after hit before moving aggressively
+  smashReactionDelay: number; // sharper defensive reaction when reading an incoming smash
   speedFactor: number;
+  smashDefenseBoost: number; // urgency multiplier when defending a fast smash
+  lungeBonusReach: number; // mirrors matchEngine AI lunge reach
   accuracyError: number; // meters spread
   smashRate: number;
   dropRate: number;
@@ -25,39 +28,48 @@ interface DifficultyProfile {
 const PROFILES: Record<AIDifficulty, DifficultyProfile> = {
   club: {
     reactionDelay: 0.28,
+    smashReactionDelay: 0.22,
     speedFactor: 0.76,
+    smashDefenseBoost: 1.0,
+    lungeBonusReach: 0.24,
     accuracyError: 0.65,
     smashRate: 0.25,
     dropRate: 0.25,
     jumpSmashAllowed: false,
   },
   national: {
-    reactionDelay: 0.15,
-    speedFactor: 0.91,
-    accuracyError: 0.26,
-    smashRate: 0.48,
-    dropRate: 0.42,
+    reactionDelay: 0.13,
+    smashReactionDelay: 0.05,
+    speedFactor: 0.93,
+    smashDefenseBoost: 1.08,
+    lungeBonusReach: 0.36,
+    accuracyError: 0.24,
+    smashRate: 0.50,
+    dropRate: 0.44,
     jumpSmashAllowed: true,
   },
   world_tour: {
-    reactionDelay: 0.08,
-    speedFactor: 0.98,
-    accuracyError: 0.14,
-    smashRate: 0.65,
-    dropRate: 0.55,
+    reactionDelay: 0.06,
+    smashReactionDelay: 0.015,
+    speedFactor: 1.00,
+    smashDefenseBoost: 1.15,
+    lungeBonusReach: 0.48,
+    accuracyError: 0.12,
+    smashRate: 0.68,
+    dropRate: 0.56,
     jumpSmashAllowed: true,
   },
 };
 
 const aiPredictionCaches = new WeakMap<ShuttleSimState, ShuttlePredictionCache>();
 
-function getCachedAIPrediction(shuttle: ShuttleSimState) {
+function getCachedAIPrediction(shuttle: ShuttleSimState, targetY = 1.75) {
   let cache = aiPredictionCaches.get(shuttle);
   if (!cache) {
     cache = new ShuttlePredictionCache();
     aiPredictionCaches.set(shuttle, cache);
   }
-  return cache.predict(shuttle, 1.75, 2.4);
+  return cache.predict(shuttle, targetY, 2.4);
 }
 
 export function computeAIInput(
@@ -114,9 +126,22 @@ export function computeAIInput(
     return input;
   }
 
-  // Determine AI's ideal base / tactical position
-  let targetX = 0;
-  let targetZ = sideSign * 3.1;
+  // Determine AI's ideal base / tactical position (anticipate smash defense stance when opponent lifts high or jumps!)
+  const oppAirborne = oppPlayers.some((op) => !op.grounded);
+  const oppAboutToSmash =
+    shuttle.lastHitSide === ai.side &&
+    ((ai.side === 'B' && shuttle.pos.z < -2.4 && shuttle.pos.y >= 1.85) ||
+      (ai.side === 'A' && shuttle.pos.z > 2.4 && shuttle.pos.y >= 1.85) ||
+      oppAirborne);
+  const primaryOpp = oppPlayers[0];
+  let targetX =
+    ai.difficulty !== 'club' && oppAboutToSmash && primaryOpp
+      ? Math.max(-0.95, Math.min(0.95, primaryOpp.pos.x * 0.36))
+      : 0;
+  let targetZ =
+    ai.difficulty !== 'club' && oppAboutToSmash
+      ? sideSign * 3.55
+      : sideSign * 3.1;
 
   if (format === '2v2') {
     const partner = teammates.find((p) => p.id !== ai.id);
@@ -138,8 +163,17 @@ export function computeAIInput(
     }
   }
 
+  const isIncomingSmash =
+    shuttle.active &&
+    shuttle.inPlay &&
+    !shuttle.netFaulted &&
+    (shuttle.lastShotType === 'smash' || shuttle.lastHitSpeedKmh >= 132) &&
+    shuttle.lastHitSide !== ai.side;
+
   const shuttleComingToMySide =
     shuttle.active &&
+    shuttle.inPlay &&
+    !shuttle.netFaulted &&
     ((ai.side === 'A' && (shuttle.vel.z < -0.2 || shuttle.pos.z < 0)) ||
       (ai.side === 'B' && (shuttle.vel.z > 0.2 || shuttle.pos.z > 0))) &&
     shuttle.lastHitSide !== ai.side;
@@ -149,8 +183,10 @@ export function computeAIInput(
     input.splitStep = true;
   }
 
-  if (shuttleComingToMySide && shuttle.timeSinceHit >= profile.reactionDelay) {
-    const pred = getCachedAIPrediction(shuttle);
+  const effReactionDelay = isIncomingSmash ? profile.smashReactionDelay : profile.reactionDelay;
+  if (shuttleComingToMySide && shuttle.timeSinceHit >= effReactionDelay) {
+    // Predict smashes at hip/knee defensive block height (0.88m) instead of overhead (1.75m)!
+    const pred = getCachedAIPrediction(shuttle, isIncomingSmash ? 0.88 : 1.75);
     const onMyHalf =
       (ai.side === 'A' && pred.interceptPos.z < 0.25) ||
       (ai.side === 'B' && pred.interceptPos.z > -0.25);
@@ -180,8 +216,8 @@ export function computeAIInput(
 
       if (iTakeShuttle) {
         targetX = pred.interceptPos.x;
-        // Stand slightly behind intercept so we hit in front of our body
-        targetZ = pred.interceptPos.z + sideSign * 0.28;
+        // On fast incoming smashes, step squarely into intercept plane to block/dig cleanly
+        targetZ = pred.interceptPos.z + sideSign * (isIncomingSmash ? 0.14 : 0.28);
       }
     }
   }
@@ -194,27 +230,33 @@ export function computeAIInput(
   const isLowStamina = ai.stamina < 45;
   const isExhausted = ai.stamina < 25;
 
-  if (dist > 0.14) {
-    const decelRamp = Math.min(1, 0.38 + (dist - 0.14) / 0.62);
-    const effSpeed = profile.speedFactor * decelRamp;
+  if (dist > 0.12) {
+    const decelRamp = isIncomingSmash ? 1.0 : Math.min(1, 0.38 + (dist - 0.12) / 0.62);
+    const smashUrgency = isIncomingSmash ? profile.smashDefenseBoost : 1.0;
+    const effSpeed = Math.min(1.15, profile.speedFactor * smashUrgency * decelRamp);
     input.moveX = (dx / dist) * effSpeed;
     input.moveZ = (dz / dist) * effSpeed;
-    // Smart stamina management: conserve sprints when stamina is running low unless urgently chasing shuttle
-    const sprintThreshold = isLowStamina ? 2.45 : 1.45;
-    if (dist > sprintThreshold && ai.stamina > 28 && (!isLowStamina || shuttleComingToMySide)) {
+    // Smart stamina management: always sprint urgently to dig a smash unless nearly empty!
+    const sprintThreshold = isIncomingSmash ? 0.65 : isLowStamina ? 2.45 : 1.45;
+    if (dist > sprintThreshold && ai.stamina > (isIncomingSmash ? 12 : 28) && (!isLowStamina || shuttleComingToMySide)) {
       input.sprint = true;
     }
-    // Forecourt & wide defensive corner lunges (only when truly out of standing reach on a low shuttle)
+    // Forecourt & wide defensive corner lunges (actively digs wide smashes at National & World Tour!)
+    const lungeMinDist = isIncomingSmash && ai.difficulty !== 'club' ? 0.72 : 1.15;
+    const lungeMaxDist = isIncomingSmash && ai.difficulty !== 'club' ? 2.45 : 2.15;
+    const lungeYMax = isIncomingSmash ? 1.52 : 1.12;
+    const needsCornerOrSmashLunge =
+      isIncomingSmash || Math.abs(targetZ) < 2.5 || Math.abs(dx) > 0.92;
     if (
       shuttleComingToMySide &&
-      dist > 1.15 &&
-      dist < 2.15 &&
-      (Math.abs(targetZ) < 2.5 || Math.abs(dx) > 1.05) &&
-      shuttle.pos.y < 1.12 &&
+      dist > lungeMinDist &&
+      dist < lungeMaxDist &&
+      needsCornerOrSmashLunge &&
+      shuttle.pos.y < lungeYMax &&
       ai.lungeTimer <= 0 &&
       ai.diveTimer <= 0 &&
       ai.swingTimer <= 0 &&
-      ai.stamina > 18
+      ai.stamina > 14
     ) {
       input.lunge = true;
     } else if (
@@ -222,15 +264,15 @@ export function computeAIInput(
       ai.difficulty !== 'club' &&
       Math.abs(shuttle.pos.z) <= PLAYER_PARAMS.DIVE_MAX_NET_DIST &&
       Math.abs(ai.pos.z) <= PLAYER_PARAMS.DIVE_TRIGGER_MAX_PLAYER_Z &&
-      dist > 1.75 &&
+      dist > (isIncomingSmash ? 1.35 : 1.75) &&
       dist < 2.55 &&
-      shuttle.pos.y < 0.72 &&
-      shuttle.vel.y < -1.0 &&
+      shuttle.pos.y < (isIncomingSmash ? 0.88 : 0.72) &&
+      shuttle.vel.y < -0.8 &&
       ai.diveTimer <= 0 &&
       ai.lungeTimer <= 0 &&
-      ai.stamina >= 42
+      ai.stamina >= 38
     ) {
-      // Rare authentic defensive court dive save only when close to the net!
+      // Athletic defensive court dive save when close to the net!
       input.dive = true;
     }
   }
@@ -267,9 +309,9 @@ export function computeAIInput(
     (ai.diveTimer > 0
       ? PLAYER_PARAMS.DIVE_EXTRA_REACH
       : ai.lungeTimer > 0
-      ? 0.26
+      ? profile.lungeBonusReach
       : 0) -
-    0.38;
+    0.36;
   const aiMaxY = ai.grounded
     ? PLAYER_PARAMS.MAX_STANDING_HIT_HEIGHT
     : ai.pos.y + PLAYER_PARAMS.MAX_AIRBORNE_HIT_HEIGHT;
@@ -349,6 +391,18 @@ export function computeAIInput(
       } else {
         chosen = 'lift';
         input.aimZ = oppSign * 5.85;
+      }
+    } else if (isIncomingSmash && ai.difficulty !== 'club' && shuttle.pos.y < 1.65) {
+      // Active BWF smash defense: tight front block when smasher is deep, fast counter-drive at mid height, or deep lift reset
+      if (shuttle.pos.y >= 1.18 && roll < 0.48) {
+        chosen = 'drive';
+        input.aimZ = oppSign * 4.95;
+      } else if (avgOppDistNet > 3.6 && roll < 0.42 && myDistNet < 4.5) {
+        chosen = 'drop';
+        input.aimZ = oppSign * 1.45;
+      } else {
+        chosen = 'lift';
+        input.aimZ = oppSign * 6.05;
       }
     } else if (myDistNet < 4.45) {
       // Midcourt

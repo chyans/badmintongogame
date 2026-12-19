@@ -606,21 +606,39 @@ export function computeShotPlan(
         ? 5.75
         : 6.28;
 
+      const desiredNetClear = isGoodJumpSmash ? 0.055 : 0.095;
       let simCheck = simulateLandingForLaunch(contactPos, vel, 0);
-      // 1. First steepen downward angle as far as net clearance allows so smash stays FAST & LETHAL!
-      if (!simCheck.hitNet && Math.abs(simCheck.landZ) > maxSafeLandZ && elevationDeg > minNetClearDeg + 0.25) {
-        let steepLo = minNetClearDeg;
+      // 0. Guarantee true aerodynamic net clearance (accounting for gravity drop & drag over distance)
+      if (simCheck.hitNet || simCheck.minNetClearance < desiredNetClear) {
+        let loDeg = elevationDeg;
+        let hiDeg = Math.max(elevationDeg + 10, 14);
+        for (let it = 0; it < 7; it++) {
+          const midDeg = 0.5 * (loDeg + hiDeg);
+          const testRes = simulateLandingForLaunch(contactPos, makeSmashVel(smashSpeed, midDeg), 0);
+          if (!testRes.hitNet && testRes.minNetClearance >= desiredNetClear) {
+            hiDeg = midDeg;
+          } else {
+            loDeg = midDeg;
+          }
+        }
+        elevationDeg = hiDeg;
+        vel = makeSmashVel(smashSpeed, elevationDeg);
+        simCheck = simulateLandingForLaunch(contactPos, vel, 0);
+      }
+      // 1. Steepen downward angle as far as true aerodynamic net clearance allows so smash stays FAST & LETHAL!
+      if (!simCheck.hitNet && Math.abs(simCheck.landZ) > maxSafeLandZ) {
+        let steepLo = elevationDeg - 4.0;
         let flatHi = elevationDeg;
         for (let it = 0; it < 7; it++) {
           const midDeg = 0.5 * (steepLo + flatHi);
           const testRes = simulateLandingForLaunch(contactPos, makeSmashVel(smashSpeed, midDeg), 0);
-          if (!testRes.hitNet && Math.abs(testRes.landZ) <= maxSafeLandZ) {
-            steepLo = midDeg;
-          } else {
+          if (!testRes.hitNet && testRes.minNetClearance >= desiredNetClear && Math.abs(testRes.landZ) <= maxSafeLandZ) {
             flatHi = midDeg;
+          } else {
+            steepLo = midDeg;
           }
         }
-        elevationDeg = steepLo;
+        elevationDeg = flatHi;
         vel = makeSmashVel(smashSpeed, elevationDeg);
         simCheck = simulateLandingForLaunch(contactPos, vel, 0);
       }
@@ -633,7 +651,7 @@ export function computeShotPlan(
           const mid = 0.5 * (lo + hi);
           const testVel = makeSmashVel(mid, elevationDeg);
           const testRes = simulateLandingForLaunch(contactPos, testVel, 0);
-          if (testRes.hitNet || Math.abs(testRes.landZ) <= maxSafeLandZ) {
+          if (testRes.hitNet || testRes.minNetClearance < desiredNetClear || Math.abs(testRes.landZ) <= maxSafeLandZ) {
             lo = mid;
           } else {
             hi = mid;
