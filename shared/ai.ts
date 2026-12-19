@@ -39,10 +39,10 @@ const PROFILES: Record<AIDifficulty, DifficultyProfile> = {
   },
   national: {
     reactionDelay: 0.14,
-    smashReactionDelay: 0.12,
+    smashReactionDelay: 0.205,
     speedFactor: 0.91,
-    smashDefenseBoost: 1.0,
-    lungeBonusReach: 0.26,
+    smashDefenseBoost: 0.96,
+    lungeBonusReach: 0.24,
     accuracyError: 0.25,
     smashRate: 0.54,
     dropRate: 0.34,
@@ -50,10 +50,10 @@ const PROFILES: Record<AIDifficulty, DifficultyProfile> = {
   },
   world_tour: {
     reactionDelay: 0.08,
-    smashReactionDelay: 0.085,
+    smashReactionDelay: 0.135,
     speedFactor: 0.97,
-    smashDefenseBoost: 1.02,
-    lungeBonusReach: 0.30,
+    smashDefenseBoost: 1.0,
+    lungeBonusReach: 0.28,
     accuracyError: 0.14,
     smashRate: 0.72,
     dropRate: 0.38,
@@ -136,11 +136,11 @@ export function computeAIInput(
           (ai.side === 'A' && shuttle.pos.z > 3.0 && shuttle.pos.y >= 2.20))));
   const primaryOpp = oppPlayers[0];
   let targetX =
-    ai.difficulty !== 'club' && oppAboutToSmash && primaryOpp
+    ai.difficulty === 'world_tour' && oppAboutToSmash && primaryOpp
       ? Math.max(-0.85, Math.min(0.85, primaryOpp.pos.x * 0.32))
       : 0;
   let targetZ =
-    ai.difficulty !== 'club' && oppAboutToSmash
+    ai.difficulty === 'world_tour' && oppAboutToSmash
       ? sideSign * 3.45
       : sideSign * 3.1;
 
@@ -244,10 +244,11 @@ export function computeAIInput(
     if (dist > sprintThreshold && ai.stamina > 30 && (!isLowStamina || shuttleComingToMySide)) {
       input.sprint = true;
     }
-    // Forecourt & wide defensive corner lunges (actively digs wide smashes at National & World Tour!)
-    const lungeMinDist = isIncomingSmash ? 1.06 : 1.15;
-    const lungeMaxDist = isIncomingSmash ? 2.08 : 2.15;
-    const lungeYMax = isIncomingSmash ? 1.38 : 1.12;
+    // Forecourt & wide defensive corner lunges (World Tour stretches farther than National on fast smashes)
+    const isWorldTour = ai.difficulty === 'world_tour';
+    const lungeMinDist = isIncomingSmash ? (isWorldTour ? 1.12 : 1.20) : 1.15;
+    const lungeMaxDist = isIncomingSmash ? (isWorldTour ? 1.88 : 1.62) : 2.15;
+    const lungeYMax = isIncomingSmash ? (isWorldTour ? 1.32 : 1.22) : 1.12;
     const needsCornerOrSmashLunge =
       isIncomingSmash || Math.abs(targetZ) < 2.5 || Math.abs(dx) > 1.05;
     if (
@@ -265,11 +266,12 @@ export function computeAIInput(
     } else if (
       shuttleComingToMySide &&
       ai.difficulty !== 'club' &&
+      !(isIncomingSmash && ai.difficulty !== 'world_tour') &&
       Math.abs(shuttle.pos.z) <= PLAYER_PARAMS.DIVE_MAX_NET_DIST &&
       Math.abs(ai.pos.z) <= PLAYER_PARAMS.DIVE_TRIGGER_MAX_PLAYER_Z &&
-      dist > (isIncomingSmash ? 1.50 : 1.75) &&
+      dist > (isIncomingSmash ? 1.55 : 1.75) &&
       dist < 2.55 &&
-      shuttle.pos.y < (isIncomingSmash ? 0.82 : 0.72) &&
+      shuttle.pos.y < (isIncomingSmash ? 0.80 : 0.72) &&
       shuttle.vel.y < -0.9 &&
       ai.diveTimer <= 0 &&
       ai.lungeTimer <= 0 &&
